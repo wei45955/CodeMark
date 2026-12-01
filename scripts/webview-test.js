@@ -237,17 +237,16 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   toggleAllBtn.dispatch('click');
   assert.ok(!activeRow.classList.contains('expanded'), '再点应收起全部');
 
-  // hover 1.5s 展开，移开后保持展开
+  // hover 不再展开
   activeRow.dispatch('mouseenter');
   await sleep(1600);
-  assert.ok(activeRow.classList.contains('expanded'), 'hover 1.5s 应展开');
-  activeRow.dispatch('mouseleave');
-  await sleep(320);
-  assert.ok(activeRow.classList.contains('expanded'), '鼠标移开后不应收起');
+  assert.ok(!activeRow.classList.contains('expanded'), 'hover 不应再展开');
 
   const dbl = { preventDefault() {}, stopPropagation() {} };
 
-  // 多条独立展开：双击 b 不影响已经展开的 a
+  // 多条独立展开：先双击 a，再双击 b，两条都保持展开
+  activeRow.dispatch('dblclick', dbl);
+  assert.ok(activeRow.classList.contains('expanded'), '双击 a 应展开');
   rowB.dispatch('dblclick', dbl);
   assert.ok(activeRow.classList.contains('expanded'), '展开 b 不应收起 a');
   assert.ok(rowB.classList.contains('expanded'), 'b 应展开');

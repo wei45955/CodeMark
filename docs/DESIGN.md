@@ -138,11 +138,11 @@ skills.md + config.json ──读──▶ AI ──追加──▶ groups/<grou
 - 标题自解释：分组色圆点（CodeLens 不支持单条着色）+ 分组 + 标题 + 摘要；摘要按**显示宽度**截断（中文 2 列），总宽由 `lensSummaryWidth` 控制，默认 80。
 - 点击标题 → `codemark.focusEntry`：编辑器定位（保留焦点）、侧边栏聚焦、条目高亮并**展开**详情。
 - 面板里点条目 = 展开/收起；展开时发 `reveal` 并带 `preserveFocus`，编辑器滚动但侧栏保持焦点。
-- 展开用 `Set<id>`：hover 1.5 秒或点击只新增，不影响其它已展开条目；点击已展开条目只删自己。移开不收起（只取消未触发的计时）。顶部按钮按"当前是否有展开项"切换全部展开/全部收起。展开区 13px/1.65，显示完整 title/summary/detail/路径/状态/标签/ref。
+- 展开用 `Set<id>`：双击只增删当前条目，不影响其它已展开条目；hover 不触发展开。顶部按钮按"当前是否有展开项"切换全部展开/全部收起。展开区 13px/1.65，显示完整 title/summary/detail/路径/状态/标签/ref。
 - 书签行加分组色底纹和左侧 2px 色条（`highlightLine`），解决 CodeLens 文字偏灰的问题。
 - 面板列表是独立滚动容器；CodeLens 聚焦时按 `scrollTop` 精确滚动并重试两次，避免侧栏刚打开时布局未就绪导致停在上方。
 - 条目右键菜单：标记已读/未读/在读、展开、编辑、删除；`已读`/`在读` 另有文字徽标。
-- 条目不再设置原生 `title`，避免和展开详情形成双 hover。
+- 条目本体不设置原生 `title`；漂移、AI、ref、路径、错误这些徽标各自有局部 tooltip，不会再出现整行双 hover。
 - 行级 hover 始终保留（普通编辑器 hover），显示完整详情。
 - 面板维护 `activeId`：点击条目、点 CodeLens、`codemark.reveal`、光标落到书签行都会更新；webview 高亮并滚到可见区域，同时自动展开所在分组。
 - `Resolver.resolveAll` 按文件 / (ref, 文件) 分组读取，避免每条书签一次远程 stat；ref 内容另有 10 秒缓存。

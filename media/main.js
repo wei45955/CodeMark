@@ -11,9 +11,7 @@ let expandedIds = new Set();
 let expandAll = false;
 let lastExpandToken = 0;
 let pendingScrollId = null;
-let hoverExpandTimer = null;
 let rowClickTimer = null;
-const HOVER_EXPAND_MS = 1500;
 
 const $ = (id) => document.getElementById(id);
 
@@ -225,41 +223,15 @@ function toggleAll() {
   applyExpanded();
 }
 
-function clearHoverTimers() {
-  if (hoverExpandTimer) {
-    clearTimeout(hoverExpandTimer);
-    hoverExpandTimer = null;
-  }
-}
-
-function attachHover(row, item) {
-  row.addEventListener('mouseenter', () => {
-    clearHoverTimers();
-    if (expandAll || expandedIds.has(item.id)) {
-      return;
-    }
-    hoverExpandTimer = setTimeout(() => {
-      hoverExpandTimer = null;
-      if (!expandAll) {
-        expandItem(item.id);
-      }
-    }, HOVER_EXPAND_MS);
-  });
-  // 移开只取消还没触发的计时，已经展开的保持展开
-  row.addEventListener('mouseleave', () => {
-    if (hoverExpandTimer) {
-      clearTimeout(hoverExpandTimer);
-      hoverExpandTimer = null;
-    }
-  });
-}
-
 function closeContextMenu() {
   $('ctxMenu').classList.add('hidden');
 }
 
 function openContextMenu(x, y, item) {
-  clearHoverTimers();
+  if (rowClickTimer) {
+    clearTimeout(rowClickTimer);
+    rowClickTimer = null;
+  }
   const menu = $('ctxMenu');
   menu.textContent = '';
   const add = (label, handler) => {
@@ -430,13 +402,19 @@ function renderItem(item, depth) {
   };
 
   const label = el('span', item.status === 'done' ? 'label done' : 'label', item.label);
+  dot.title =
+    item.status === 'done' ? '已读（点击切换）' : item.status === 'reading' ? '在读（点击切换）' : '未读（点击切换）';
   row1.append(dot, label);
 
   if (item.source === 'ai') {
-    row1.append(el('span', 'badge ai', 'AI'));
+    const ai = el('span', 'badge ai', 'AI');
+    ai.title = '由 AI 写入';
+    row1.append(ai);
   }
   if (item.confidence === 'low') {
-    row1.append(el('span', 'badge low', '?'));
+    const low = el('span', 'badge low', '?');
+    low.title = 'AI 标注为低置信度，建议人工复核';
+    row1.append(low);
   }
   if (item.status === 'done') {
     row1.append(el('span', 'badge done', '已读'));
@@ -445,9 +423,13 @@ function renderItem(item, depth) {
   }
   if (item.resolvedLine !== item.line) {
     const delta = item.resolvedLine - item.line;
-    row1.append(el('span', 'badge drift', `${delta > 0 ? '+' : ''}${delta}`));
+    const drift = el('span', 'badge drift', `${delta > 0 ? '+' : ''}${delta}`);
+    drift.title = `行号漂移 ${delta > 0 ? '+' : ''}${delta}：原行 ${item.line}，当前解析到 ${item.resolvedLine}`;
+    row1.append(drift);
   } else if (item.resolveStatus === 'fuzzy') {
-    row1.append(el('span', 'badge drift', '?'));
+    const fuzzy = el('span', 'badge drift', '?');
+    fuzzy.title = '模糊命中：该行内容有改动，建议校验后重新锚定';
+    row1.append(fuzzy);
   }
 
   const actions = el('div', 'actions');
@@ -469,6 +451,7 @@ function renderItem(item, depth) {
 
   const row2 = el('div', 'row2');
   const path = el('span', 'path', `${basename(item.file)}:${item.resolvedLine}`);
+  path.title = `${item.file}:${item.resolvedLine}`;
   row2.append(path);
   if (item.tags.length > 0) {
     const tags = el('span', 'tags');
@@ -479,6 +462,7 @@ function renderItem(item, depth) {
   }
   if (item.refLabel) {
     const ref = el('span', 'badge ref', item.refLabel);
+    ref.title = item.ref?.kind === 'commit' ? `绑定 Commit ${item.ref.name}` : `绑定分支 ${item.ref?.name || ''}`;
     row2.append(ref);
   }
   if (item.error) {
@@ -490,6 +474,9 @@ function renderItem(item, depth) {
   if (item.resolveStatus === 'stale' || item.resolveStatus === 'missing') {
     const warn = el('span', 'tag', item.resolveText);
     warn.style.color = 'var(--vscode-errorForeground, #f14c4c)';
+    if (item.error) {
+      warn.title = item.error;
+    }
     row2.append(warn);
   }
 
@@ -549,7 +536,6 @@ function renderItem(item, depth) {
     }
     toggleItem(item.id);
   });
-  attachHover(row, item);
   row.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -762,7 +748,6 @@ window.addEventListener('message', (event) => {
     if (target && collapsed[target.group]) {
       collapsed[target.group] = false;
     }
-    clearHoverTimers();
   }
   const groupFilter = $('groupFilter');
   const current = groupFilter.value;
