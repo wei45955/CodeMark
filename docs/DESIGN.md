@@ -76,7 +76,8 @@
 ## 4.1 Git ref（可选）
 
 - `anchor.ref` 只允许 `branch` / `commit`；不写则完全走工作区。
-- `branch` 存名字，每次 `validate` 重新 `git rev-parse refs/heads/<name>` 到最新 tip；`commit` 至少 6 位十六进制。
+- `branch` 存名字，解析顺序：`refs/heads/<name>` → `refs/remotes/<remote>/<name>`（`origin` 优先）；读取不联网、不创建本地分支；`commit` 至少 6 位十六进制。
+- 分组旁的 `⇣` 按当前分组（未选则全部）拉取：先 `git fetch` 更新远程跟踪；未 checkout 的本地分支用不带 `+` 的 refspec 做 FF，非快进报错且不影响其它分支；当前分支和远程独有分支不更新本地分支。
 - 读取走 `git show <refs/heads/name|hash>:<repo-relative-path>`，**从不 checkout/switch**；即使当前分支已经是目标分支也不切。
 - 从文件往上找最近的 `.git`（支持 worktree 的 `.git` 文件）确定仓库，`anchor.file` 仍是工作区相对路径。
 - 按 `(repo, ref, path)` 缓存 10 秒；`validate` 调 `refreshRefs()` 清空。`resolveAll` 按来源分组，每个文件/ref 只起一次 git 进程。

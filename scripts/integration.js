@@ -209,6 +209,7 @@ const window = {
   },
   showInputBox: async () => '测试书签',
   showQuickPick: async () => undefined,
+  withProgress: async (_options, task) => task(),
   setStatusBarMessage: () => ({ dispose: () => {} }),
   showTextDocument: async (doc) => {
     const editor = {
@@ -252,6 +253,7 @@ const mock = {
   EventEmitter,
   languages: { registerCodeLensProvider: () => ({ dispose: () => {} }) },
   StatusBarAlignment: { Left: 1, Right: 2 },
+  ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
   DecorationRangeBehavior: { OpenOpen: 0, ClosedClosed: 1, OpenClosed: 2, ClosedOpen: 3 },
   OverviewRulerLane: { Left: 1, Center: 2, Right: 4, Full: 7 },
   FileType: { Unknown: 0, File: 1, Directory: 2 },
@@ -536,7 +538,7 @@ async function run() {
   const refIssue = refReport.issues.find((i) => i.id === target.id);
   assert.ok(refIssue, '不存在的 ref 应出现在报告里');
   assert.equal(refIssue.status, 'missing');
-  assert.ok(refIssue.error.includes('不存在'), refIssue.error);
+  assert.ok(refIssue.error.includes('本地分支和远程跟踪都没有'), refIssue.error);
   after = readBookmarks().find((b) => b.id === target.id);
   assert.equal(after.anchor.line, originalLine + 2, 'ref 失效不应改写行号');
 
@@ -594,6 +596,113 @@ async function run() {
   );
   assert.ok(fs.existsSync(path.join(storage, 'history', 'state-old.json')), '应生成新格式快照');
   assert.ok(fs.existsSync(path.join(storage, 'history', oldSnapName)), '旧快照应保留备查');
+
+  console.log('git remote: 远程跟踪 / 本地 FF / 非 FF 拒绝');
+  const remoteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codemark-remote-'));
+  git('init', '--bare', remoteDir);
+  git('remote', 'add', 'origin', remoteDir);
+  git('push', 'origin', 'master');
+  git('push', 'origin', 'feat/ref-b');
+  git('branch', '-D', 'feat/ref-b');
+  git('update-ref', '-d', 'refs/remotes/origin/feat/ref-b');
+
+  await commandHandlers.get('codemark.update')(target.id, {
+    ref: { kind: 'branch', name: 'feat/ref-b' },
+  });
+  await commandHandlers.get('codemark.validate')();
+  const noTracking = JSON.parse(fs.readFileSync(path.join(storage, '.report.json'), 'utf8'));
+  const noTrackingIssue = noTracking.issues.find((i) => i.id === target.id);
+  assert.ok(noTrackingIssue, '没有本地/远程跟踪时应报错');
+  assert.equal(noTrackingIssue.status, 'missing');
+  assert.ok(noTrackingIssue.error.includes('本地分支和远程跟踪都没有'), noTrackingIssue.error);
+
+  await commandHandlers.get('codemark.fetchRefs')('data-plane');
+  assert.ok(git('rev-parse', '--verify', '--quiet', 'refs/remotes/origin/feat/ref-b').length >= 6);
+  assert.equal(git('branch', '--list', 'feat/ref-b'), '', '远程分支不应创建本地分支');
+  await commandHandlers.get('codemark.validate')();
+  after = readBookmarks().find((b) => b.id === target.id);
+  assert.equal(after.anchor.line, originalLine + 2, '拉取后应能读远程跟踪分支');
+
+  // 本地分支落后远程时，拉取应 FF 本地分支
+  git('branch', 'ff-local', 'master');
+  git('checkout', 'ff-local');
+  fs.appendFileSync(apiPath, '// ff remote commit\n');
+  git('add', 'api.go');
+  gitCommit('ff remote commit');
+  git('push', 'origin', 'ff-local');
+  git('checkout', 'master');
+  git('branch', '-f', 'ff-local', 'ff-local~1');
+  assert.notEqual(git('rev-parse', 'ff-local'), git('rev-parse', 'origin/ff-local'));
+
+  await commandHandlers.get('codemark.importText')(
+    JSON.stringify({
+      v: 1,
+      id: 'bm-ff-local',
+      group: 'troubleshooting',
+      label: '本地分支快进',
+      anchor: {
+        file: 'api.go',
+        line: 1,
+        text: 'package handlers',
+        ref: { kind: 'branch', name: 'ff-local' },
+      },
+      source: 'human',
+    }),
+  );
+
+  // 本地与远程分叉时，只报错不动本地分支
+  git('checkout', '-b', 'diverge');
+  fs.appendFileSync(apiPath, '// diverge base\n');
+  git('add', 'api.go');
+  gitCommit('diverge base');
+  git('push', 'origin', 'diverge');
+  fs.appendFileSync(apiPath, '// diverge local\n');
+  git('add', 'api.go');
+  git('commit', '--amend', '--no-edit');
+  git('checkout', 'master');
+  const divergeBefore = git('rev-parse', 'diverge');
+
+  await commandHandlers.get('codemark.importText')(
+    JSON.stringify({
+      v: 1,
+      id: 'bm-diverge',
+      group: 'troubleshooting',
+      label: '分叉的本地分支',
+      anchor: {
+        file: 'api.go',
+        line: 1,
+        text: 'package handlers',
+        ref: { kind: 'branch', name: 'diverge' },
+      },
+      source: 'human',
+    }),
+  );
+  await commandHandlers.get('codemark.importText')(
+    JSON.stringify({
+      v: 1,
+      id: 'bm-master',
+      group: 'troubleshooting',
+      label: '当前分支',
+      anchor: {
+        file: 'api.go',
+        line: 1,
+        text: 'package handlers',
+        ref: { kind: 'branch', name: 'master' },
+      },
+      source: 'human',
+    }),
+  );
+
+  await commandHandlers.get('codemark.fetchRefs')();
+  assert.equal(
+    git('rev-parse', 'ff-local'),
+    git('rev-parse', 'origin/ff-local'),
+    '落后的本地分支应被快进',
+  );
+  assert.equal(git('rev-parse', 'diverge'), divergeBefore, '非快进不应改动本地分支');
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'master', '拉取不能切换分支');
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', '拉取不能改动工作区');
+  errors.length = 0; // 分叉分支的告警是预期内的
 
   if (errors.length > 0) {
     console.error('命令报错：', errors);

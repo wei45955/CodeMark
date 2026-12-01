@@ -134,6 +134,9 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
       case 'export':
         await vscode.commands.executeCommand('codemark.exportOutline');
         break;
+      case 'fetchRefs':
+        await vscode.commands.executeCommand('codemark.fetchRefs', (msg.groupId as string) || undefined);
+        break;
       case 'undo':
         await vscode.commands.executeCommand('codemark.undo');
         break;
@@ -255,6 +258,7 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
     </div>
     <div class="filter-row">
       <select id="groupFilter"><option value="">全部分组</option></select>
+      <button id="fetchRefs" class="icon-btn" title="拉取当前分组涉及的远程分支（只更新远程跟踪，不动本地分支）">⇣</button>
       <div class="chips" id="statusFilter">
         <button data-status="" class="chip active">全部</button>
         <button data-status="open" class="chip">未读</button>

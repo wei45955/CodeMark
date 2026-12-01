@@ -1,7 +1,7 @@
 {
   "name": "codemark",
   "displayName": "CodeMark",
-  "description": "读代码用的结构化书签：链路、分组标签、锚点自愈，AI 可直接写入。",
+  "description": "读代码用的结构化书签：链路树、分组、锚点自愈、跨分支/Commit 校验，AI 可直接写入。",
   "version": "0.1.0",
   "publisher": "local-tools",
   "license": "MIT",
@@ -62,6 +62,11 @@
       {
         "command": "codemark.openRef",
         "title": "在分支/Commit 中打开当前文件",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.fetchRefs",
+        "title": "拉取涉及的远程分支",
         "category": "CodeMark"
       },
       {

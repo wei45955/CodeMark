@@ -12,6 +12,7 @@ let expandAll = false;
 let lastExpandToken = 0;
 let pendingScrollId = null;
 let hoverExpandTimer = null;
+let rowClickTimer = null;
 const HOVER_EXPAND_MS = 1500;
 
 const $ = (id) => document.getElementById(id);
@@ -529,13 +530,25 @@ function renderItem(item, depth) {
   row.append(detail);
 
   row.onclick = () => {
-    const wasOpen = isOpen(item.id);
-    toggleItem(item.id);
-    if (!wasOpen) {
-      uiState.activeId = item.id;
-      post({ type: 'reveal', id: item.id, preserveFocus: true });
+    // 单击跳代码；延迟 250ms，给双击留出取消窗口
+    if (rowClickTimer) {
+      clearTimeout(rowClickTimer);
     }
+    rowClickTimer = setTimeout(() => {
+      rowClickTimer = null;
+      uiState.activeId = item.id;
+      post({ type: 'reveal', id: item.id });
+    }, 250);
   };
+  row.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (rowClickTimer) {
+      clearTimeout(rowClickTimer);
+      rowClickTimer = null;
+    }
+    toggleItem(item.id);
+  });
   attachHover(row, item);
   row.addEventListener('contextmenu', (e) => {
     e.preventDefault();
@@ -650,6 +663,9 @@ function bind() {
     render();
   });
   $('toggleAll').addEventListener('click', toggleAll);
+  $('fetchRefs').addEventListener('click', () =>
+    post({ type: 'fetchRefs', groupId: filter.group || undefined }),
+  );
   document.addEventListener('click', closeContextMenu);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {

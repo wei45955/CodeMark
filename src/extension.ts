@@ -758,6 +758,39 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showErrorMessage(`打开 ${ref.kind === 'branch' ? '分支' : 'Commit'} 失败：${(err as Error).message}`);
     }
   });
+  register('codemark.fetchRefs', async (groupId) => {
+    const s = await ensure();
+    const scope = typeof groupId === 'string' && groupId ? groupId : undefined;
+    const refs = s.bookmarks
+      .filter((b) => b.anchor.ref?.kind === 'branch' && (!scope || b.group === scope))
+      .map((b) => ({ file: b.anchor.file, name: b.anchor.ref!.name }));
+    if (refs.length === 0) {
+      void vscode.window.showInformationMessage('当前范围没有绑定分支的书签。');
+      return;
+    }
+    const results = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: 'CodeMark: 拉取涉及的远程分支' },
+      () => git.fetchBranches(refs),
+    );
+    resolver.refreshRefs();
+    await panel.postState();
+    const failed = results.filter((r) => !r.ok);
+    const fastForwarded = results.filter((r) => r.local === 'ff');
+    const current = results.filter((r) => r.local === 'current');
+    const summary = `更新 ${results.length} 个远程跟踪，快进 ${fastForwarded.length} 个本地分支`;
+    const currentHint =
+      current.length > 0
+        ? `\n当前分支需手动处理：${current.map((r) => r.branch).join('、')}（git pull --ff-only）`
+        : '';
+    if (failed.length > 0) {
+      log(`拉取失败：\n${failed.map((f) => `${f.branch}: ${f.error}`).join('\n')}`);
+      void vscode.window.showWarningMessage(
+        `${summary}，${failed.length} 个失败：${failed[0].branch}（${failed[0].error}）${currentHint}`,
+      );
+    } else {
+      void vscode.window.showInformationMessage(`${summary}。${currentHint}`);
+    }
+  });
   register('codemark.update', (id, patch) =>
     updateBookmark(id as unknown as string, patch as Record<string, unknown>),
   );

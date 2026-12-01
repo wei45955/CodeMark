@@ -154,6 +154,7 @@ export function buildSkillsMd(storageDir: string): string {
 \`\`\`
 
 - \`branch\` 每次校验都会重新解析到最新 tip，不需要改 jsonl。
+- branch 可以写本地分支名，也可以写 \`origin/xxx\`；本地没有时会读远程跟踪分支，不会自动 fetch，也不会创建本地分支。
 - \`commit\` 必须是至少 6 位十六进制。
 - 有 \`ref\` 时，\`anchor.line\`、\`anchor.text\`、\`anchor.before/after\` 都必须按**该 ref 的文件内容**写，不是当前工作区。
 - 不要为了写书签去 checkout/switch 分支，插件只读 git 对象。

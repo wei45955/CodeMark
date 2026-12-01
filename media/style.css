@@ -80,6 +80,7 @@ textarea:focus {
 
 .filter-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
   align-items: center;
@@ -93,7 +94,7 @@ textarea:focus {
 .chips {
   display: flex;
   gap: 4px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   overflow-x: auto;
 }
 

@@ -245,29 +245,32 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await sleep(320);
   assert.ok(activeRow.classList.contains('expanded'), '鼠标移开后不应收起');
 
-  // 多条独立展开：点开 b 不影响已经展开的 a
-  rowB.onclick();
+  const dbl = { preventDefault() {}, stopPropagation() {} };
+
+  // 多条独立展开：双击 b 不影响已经展开的 a
+  rowB.dispatch('dblclick', dbl);
   assert.ok(activeRow.classList.contains('expanded'), '展开 b 不应收起 a');
   assert.ok(rowB.classList.contains('expanded'), 'b 应展开');
-  rowB.onclick();
-  assert.ok(!rowB.classList.contains('expanded'), '再次点击 b 应只收起 b');
+  rowB.dispatch('dblclick', dbl);
+  assert.ok(!rowB.classList.contains('expanded'), '再次双击 b 应只收起 b');
   assert.ok(activeRow.classList.contains('expanded'), '收起 b 不应影响 a');
 
-  // 点击条目：已展开则收起且不跳转；再点展开并跳转（不抢焦点）
+  // 单击只跳转，不改变展开状态
   const revealsBefore = posted.filter((m) => m.type === 'reveal').length;
   activeRow.onclick();
-  assert.ok(!activeRow.classList.contains('expanded'), '点击已展开条目应收起');
-  assert.equal(
-    posted.filter((m) => m.type === 'reveal').length,
-    revealsBefore,
-    '收起时不应发送 reveal',
-  );
-  activeRow.onclick();
-  assert.ok(activeRow.classList.contains('expanded'), '点击未展开条目应展开');
+  assert.ok(activeRow.classList.contains('expanded'), '单击不应收起');
+  await sleep(300);
+  assert.equal(posted.filter((m) => m.type === 'reveal').length, revealsBefore + 1, '单击应发送 reveal');
   assert.ok(
-    posted.some((m) => m.type === 'reveal' && m.id === 'a' && m.preserveFocus === true),
-    '展开时应跳转但保留侧栏焦点',
+    posted.some((m) => m.type === 'reveal' && m.id === 'a' && m.preserveFocus !== true),
+    '单击应把焦点交给代码编辑器',
   );
+
+  // 双击展开/收起
+  activeRow.dispatch('dblclick', dbl);
+  assert.ok(!activeRow.classList.contains('expanded'), '双击已展开条目应收起');
+  activeRow.dispatch('dblclick', dbl);
+  assert.ok(activeRow.classList.contains('expanded'), '双击未展开条目应展开');
 
   // 点击添加按钮应发消息
   document.getElementById('add').onclick();

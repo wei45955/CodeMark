@@ -42,22 +42,38 @@ export function describeRef(ref: GitRef): string {
 
 export type GitReadResult = { ok: true; text: string } | { ok: false; error: string };
 
+export interface FetchResult {
+  branch: string;
+  repo: string;
+  remote?: string;
+  ok: boolean;
+  /** ff=已快进本地分支；remote-only=只更新远程跟踪；current=当前分支需手动 pull；ff-rejected=非快进 */
+  local?: 'ff' | 'remote-only' | 'current' | 'ff-rejected';
+  error?: string;
+}
+
 /**
  * 只读访问 git 对象：git show <ref>:<path>，绝不 checkout / 切换分支。
  * 分支每次按 refs/heads/<name> 重新解析，跟随最新 tip。
  */
 export class GitRefReader implements vscode.Disposable {
   private readonly cache = new Map<string, { at: number; text: string }>();
+  private readonly branchCache = new Map<
+    string,
+    { at: number; value?: { spec: string; remote?: string; branch: string } }
+  >();
   private readonly repoCache = new Map<string, string | null>();
 
   constructor(private readonly root: vscode.Uri) {}
 
   invalidate(): void {
     this.cache.clear();
+    this.branchCache.clear();
   }
 
   dispose(): void {
     this.cache.clear();
+    this.branchCache.clear();
     this.repoCache.clear();
   }
 
@@ -101,7 +117,23 @@ export class GitRefReader implements vscode.Disposable {
     if (!repo) {
       return [];
     }
-    const result = await runGit(repo, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']);
+    // 本地 + 远程跟踪都列出来；远程显示成 origin/xxx
+    const result = await runGit(repo, ['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes']);
+    if (result.code !== 0) {
+      return [];
+    }
+    return [
+      ...new Set(
+        result.stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.endsWith('/HEAD')),
+      ),
+    ];
+  }
+
+  private async remotes(repo: string): Promise<string[]> {
+    const result = await runGit(repo, ['remote']);
     if (result.code !== 0) {
       return [];
     }
@@ -109,6 +141,149 @@ export class GitRefReader implements vscode.Disposable {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
+  }
+
+  private branchTarget(name: string, remotes: string[]): { remote?: string; branch: string } {
+    const explicit = remotes.find((remote) => name.startsWith(`${remote}/`));
+    if (explicit) {
+      return { remote: explicit, branch: name.slice(explicit.length + 1) };
+    }
+    return { branch: name };
+  }
+
+  private async verifyRef(repo: string, spec: string): Promise<boolean> {
+    const result = await runGit(repo, ['rev-parse', '--verify', '--quiet', spec]);
+    return result.code === 0;
+  }
+
+  /** 本地分支优先，没有则找 origin/其它远程的远程跟踪分支；不发起网络请求。 */
+  async resolveBranch(
+    repo: string,
+    name: string,
+  ): Promise<{ spec: string; remote?: string; branch: string } | undefined> {
+    const cacheKey = `${repo}|${name}`;
+    const cached = this.branchCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+      return cached.value;
+    }
+    const resolved = await this.resolveBranchUncached(repo, name);
+    this.branchCache.set(cacheKey, { at: Date.now(), value: resolved });
+    return resolved;
+  }
+
+  private async resolveBranchUncached(
+    repo: string,
+    name: string,
+  ): Promise<{ spec: string; remote?: string; branch: string } | undefined> {
+    if (await this.verifyRef(repo, `refs/heads/${name}`)) {
+      return { spec: `refs/heads/${name}`, branch: name };
+    }
+    const remotes = await this.remotes(repo);
+    const target = this.branchTarget(name, remotes);
+    if (target.remote) {
+      const spec = `refs/remotes/${target.remote}/${target.branch}`;
+      return (await this.verifyRef(repo, spec))
+        ? { spec, remote: target.remote, branch: target.branch }
+        : undefined;
+    }
+    const ordered = ['origin', ...remotes.filter((remote) => remote !== 'origin')];
+    for (const remote of ordered) {
+      if (!remotes.includes(remote)) {
+        continue;
+      }
+      const spec = `refs/remotes/${remote}/${name}`;
+      if (await this.verifyRef(repo, spec)) {
+        return { spec, remote, branch: name };
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 只更新远程跟踪分支，不创建/移动本地分支，也不碰工作区。
+   * 因此不存在 ff 问题；本地分支要不要前进由用户自己决定。
+   */
+  async fetchBranches(items: { file: string; name: string }[]): Promise<FetchResult[]> {
+    const results: FetchResult[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const repo = await this.repoRootFor(item.file);
+      if (!repo) {
+        results.push({ branch: item.name, repo: '', ok: false, error: `不在 git 仓库内：${item.file}` });
+        continue;
+      }
+      const remotes = await this.remotes(repo);
+      if (remotes.length === 0) {
+        results.push({ branch: item.name, repo, ok: false, error: '仓库没有配置远程' });
+        continue;
+      }
+      const target = this.branchTarget(item.name, remotes);
+      const remote = target.remote ?? (remotes.includes('origin') ? 'origin' : remotes[0]);
+      const key = `${repo}|${remote}|${target.branch}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      const label = `${remote}/${target.branch}`;
+      // 1) 先更新远程跟踪分支；这里用 + 是正常的，远程跟踪本来就跟随 force-push
+      const track = await runGit(repo, [
+        'fetch',
+        '--no-tags',
+        remote,
+        `+refs/heads/${target.branch}:refs/remotes/${remote}/${target.branch}`,
+      ]);
+      if (track.code !== 0) {
+        results.push({
+          branch: label,
+          repo,
+          remote,
+          ok: false,
+          error: firstLine(track.stderr) || 'fetch 失败',
+        });
+        continue;
+      }
+
+      const localRef = `refs/heads/${target.branch}`;
+      if (!(await this.verifyRef(repo, localRef))) {
+        results.push({ branch: label, repo, remote, ok: true, local: 'remote-only' });
+        continue;
+      }
+
+      const current = (await runGit(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
+      if (current === target.branch) {
+        results.push({
+          branch: label,
+          repo,
+          remote,
+          ok: true,
+          local: 'current',
+          error: '当前分支已 checkout，未在后台更新；请手动 git pull --ff-only',
+        });
+        continue;
+      }
+
+      // 2) 本地分支只接受快进：不带 +，非快进 git 会拒绝，不会强推
+      const ff = await runGit(repo, [
+        'fetch',
+        '--no-tags',
+        remote,
+        `refs/heads/${target.branch}:${localRef}`,
+      ]);
+      if (ff.code !== 0) {
+        results.push({
+          branch: label,
+          repo,
+          remote,
+          ok: false,
+          local: 'ff-rejected',
+          error: firstLine(ff.stderr) || '本地分支无法快进，未更新',
+        });
+      } else {
+        results.push({ branch: label, repo, remote, ok: true, local: 'ff' });
+      }
+    }
+    this.invalidate();
+    return results;
   }
 
   private validate(ref: GitRef): string | undefined {
@@ -137,7 +312,20 @@ export class GitRefReader implements vscode.Disposable {
       return { ok: false, error: `文件不在仓库内：${relFile}` };
     }
 
-    const spec = ref.kind === 'branch' ? `refs/heads/${ref.name}` : ref.name;
+    let spec: string;
+    if (ref.kind === 'branch') {
+      const resolved = await this.resolveBranch(repo, ref.name);
+      if (!resolved) {
+        return {
+          ok: false,
+          error: `本地分支和远程跟踪都没有：${ref.name}（先 fetch，或点“拉取涉及的分支”）`,
+        };
+      }
+      spec = resolved.spec;
+    } else {
+      spec = ref.name;
+    }
+
     const key = `${repo}|${spec}|${repoRel}`;
     const cached = this.cache.get(key);
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
@@ -145,9 +333,11 @@ export class GitRefReader implements vscode.Disposable {
       return { ok: true, text: cached.text };
     }
 
-    const verify = await runGit(repo, ['rev-parse', '--verify', '--quiet', ref.kind === 'commit' ? `${ref.name}^{commit}` : spec]);
-    if (verify.code !== 0) {
-      return { ok: false, error: `${describeRef(ref)} 不存在（${relFile} 所在仓库）` };
+    if (ref.kind === 'commit') {
+      const verify = await runGit(repo, ['rev-parse', '--verify', '--quiet', `${ref.name}^{commit}`]);
+      if (verify.code !== 0) {
+        return { ok: false, error: `${describeRef(ref)} 不存在（${relFile} 所在仓库）` };
+      }
     }
 
     const show = await runGit(repo, ['show', `${spec}:${repoRel}`]);
