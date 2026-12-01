@@ -529,3 +529,100 @@ textarea:focus {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 让列表成为唯一滚动容器，CodeLens 聚焦时才能精确滚到条目 */
+html,
+body {
+  height: 100%;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.toolbar {
+  position: static;
+  flex: 0 0 auto;
+}
+
+.banner,
+.footer,
+.empty {
+  flex: 0 0 auto;
+}
+
+.list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 160px;
+  padding: 4px;
+  border-radius: 5px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-menu-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border));
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.ctx-item {
+  display: block;
+  width: 100%;
+  padding: 5px 10px;
+  border-radius: 3px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.ctx-item:hover {
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
+  color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground));
+}
+
+.ctx-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--vscode-menu-separatorBackground, var(--vscode-panel-border));
+}
+
+.detail-label {
+  font-size: 13px;
+  line-height: 1.65;
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+
+/* 列表为空时把剩余高度让给空状态提示 */
+.list:empty {
+  flex: 0 0 auto;
+}
+
+.empty:not(.hidden) {
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+.badge.done {
+  color: var(--vscode-charts-green, #89d185);
+  border-color: currentColor;
+}
+
+.badge.reading {
+  color: var(--vscode-charts-yellow, #cca700);
+  border-color: currentColor;
+}

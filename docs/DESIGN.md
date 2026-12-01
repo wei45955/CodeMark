@@ -138,6 +138,9 @@ skills.md + config.json ──读──▶ AI ──追加──▶ groups/<grou
 - 点击标题 → `codemark.focusEntry`：编辑器定位（保留焦点）、侧边栏聚焦、条目高亮并**固定展开**详情。
 - 面板条目 hover 1.5 秒临时展开，移出 180ms 收起；点右侧 `⌄` 或 CodeLens 可固定展开。展开区 13px/1.65，显示完整 summary、detail、路径、标签、ref。
 - 书签行加分组色底纹和左侧 2px 色条（`highlightLine`），解决 CodeLens 文字偏灰的问题。
+- 面板列表是独立滚动容器；CodeLens 聚焦时按 `scrollTop` 精确滚动并重试两次，避免侧栏刚打开时布局未就绪导致停在上方。
+- 条目右键菜单：标记已读/未读/在读、展开、编辑、删除；`已读`/`在读` 另有文字徽标。
+- 条目不再设置原生 `title`，避免和展开详情形成双 hover。
 - 行级 hover 始终保留（普通编辑器 hover），显示完整详情。
 - 面板维护 `activeId`：点击条目、点 CodeLens、`codemark.reveal`、光标落到书签行都会更新；webview 高亮并滚到可见区域，同时自动展开所在分组。
 - `Resolver.resolveAll` 按文件 / (ref, 文件) 分组读取，避免每条书签一次远程 stat；ref 内容另有 10 秒缓存。

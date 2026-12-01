@@ -204,6 +204,24 @@ const rowB = list.children.find((c) => c.dataset && c.dataset.id === 'b');
 const refBadge = rowB.querySelector('.badge.ref');
 assert.ok(refBadge && refBadge.textContent.includes('feat/x'), '应显示 ref 徽标');
 
+// 右键菜单：标记已读
+activeRow.dispatch('contextmenu', {
+  clientX: 10,
+  clientY: 10,
+  preventDefault() {},
+  stopPropagation() {},
+});
+const menu = document.getElementById('ctxMenu');
+assert.ok(!menu.classList.contains('hidden'), '右键应打开上下文菜单');
+const readBtn = menu.children.find((node) => node.textContent === '标记已读');
+assert.ok(readBtn, '右键菜单应有标记已读');
+readBtn.onclick({ stopPropagation() {} });
+assert.ok(
+  posted.some((m) => m.type === 'status' && m.id === 'a' && m.status === 'done'),
+  '标记已读应发送 status=done',
+);
+assert.ok(menu.classList.contains('hidden'), '点击后菜单应关闭');
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 (async () => {

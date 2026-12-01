@@ -274,6 +274,8 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
   </div>
 </div>
 
+<div id="ctxMenu" class="context-menu hidden"></div>
+
 <div id="modal" class="modal hidden">
   <div class="modal-box">
     <div class="modal-title" id="modalTitle">编辑书签</div>
