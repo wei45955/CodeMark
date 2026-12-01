@@ -135,8 +135,9 @@ skills.md + config.json ──读──▶ AI ──追加──▶ groups/<grou
 
 - 默认 `labelStyle=above`：用 **CodeLens** 在书签行上方单独占一行渲染标题。CodeLens 是 VS Code 里唯一能"独占一行"的组件；它的 tooltip 由 VS Code 控制、延迟高，所以详情不依赖 hover。
 - 标题自解释：分组色圆点（CodeLens 不支持单条着色）+ 分组 + 标题 + 摘要；摘要按**显示宽度**截断（中文 2 列），总宽由 `lensSummaryWidth` 控制，默认 80。
-- 点击标题 → `codemark.focusEntry`：编辑器定位（保留焦点）、侧边栏聚焦、条目高亮并**固定展开**详情。
-- 面板条目 hover 1.5 秒临时展开，移出 180ms 收起；点右侧 `⌄` 或 CodeLens 可固定展开。展开区 13px/1.65，显示完整 summary、detail、路径、标签、ref。
+- 点击标题 → `codemark.focusEntry`：编辑器定位（保留焦点）、侧边栏聚焦、条目高亮并**展开**详情。
+- 面板里点条目 = 展开/收起；展开时发 `reveal` 并带 `preserveFocus`，编辑器滚动但侧栏保持焦点。
+- hover 1.5 秒展开，移开不收起（只取消尚未触发的计时）；顶部按钮按"当前是否有展开项"切换全部展开/全部收起。展开区 13px/1.65，显示完整 title/summary/detail/路径/状态/标签/ref。
 - 书签行加分组色底纹和左侧 2px 色条（`highlightLine`），解决 CodeLens 文字偏灰的问题。
 - 面板列表是独立滚动容器；CodeLens 聚焦时按 `scrollTop` 精确滚动并重试两次，避免侧栏刚打开时布局未就绪导致停在上方。
 - 条目右键菜单：标记已读/未读/在读、展开、编辑、删除；`已读`/`在读` 另有文字徽标。

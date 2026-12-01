@@ -110,7 +110,11 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
         });
         break;
       case 'reveal':
-        await vscode.commands.executeCommand('codemark.reveal', msg.id as string);
+        await vscode.commands.executeCommand(
+          'codemark.reveal',
+          msg.id as string,
+          Boolean(msg.preserveFocus),
+        );
         break;
       case 'update':
         await vscode.commands.executeCommand('codemark.update', msg.id as string, msg.patch as Record<string, unknown>);
@@ -246,6 +250,7 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
   <div class="toolbar">
     <div class="search-row">
       <input id="search" type="text" placeholder="搜索标题 / 摘要 / 标签 / 路径" />
+      <button id="toggleAll" class="icon-btn" title="展开全部详情">⌄</button>
       <button id="add" class="icon-btn" title="在当前光标处添加书签">＋</button>
     </div>
     <div class="filter-row">

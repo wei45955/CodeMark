@@ -8,11 +8,10 @@ let dirtyForm = false;
 let activeEl = null;
 let lastActiveId;
 let expandedId = null;
-let pinnedId = null;
+let expandAll = false;
 let lastExpandToken = 0;
 let lastScrolledExpandedId = null;
 let hoverExpandTimer = null;
-let hoverCollapseTimer = null;
 const HOVER_EXPAND_MS = 1500;
 
 const $ = (id) => document.getElementById(id);
@@ -152,17 +151,18 @@ function applyExpanded(forceScroll) {
     if (!row.dataset || !row.dataset.id) {
       continue;
     }
-    const open = row.dataset.id === expandedId;
+    const open = expandAll || row.dataset.id === expandedId;
     row.classList.toggle('expanded', open);
     const detail = row.querySelector ? row.querySelector('.detail') : null;
     if (detail) {
       detail.classList.toggle('hidden', !open);
     }
-    const btn = row.querySelector ? row.querySelector('.detail-btn') : null;
-    if (btn) {
-      btn.textContent = open ? '⌃' : '⌄';
-      btn.title = open ? '收起详情' : '展开详情';
-    }
+  }
+  const toggle = $('toggleAll');
+  if (toggle) {
+    const anyOpen = expandAll || Boolean(expandedId);
+    toggle.textContent = anyOpen ? '⌃' : '⌄';
+    toggle.title = anyOpen ? '收起全部详情' : '展开全部详情';
   }
   if (expandedId && (forceScroll || expandedId !== lastScrolledExpandedId)) {
     const row = rowOf(expandedId);
@@ -176,20 +176,44 @@ function applyExpanded(forceScroll) {
   }
 }
 
-function setExpanded(id, pin) {
+function isOpen(id) {
+  return expandAll || expandedId === id;
+}
+
+function expandItem(id) {
+  expandAll = false;
   expandedId = id;
-  pinnedId = pin ? id : null;
+  lastScrolledExpandedId = null;
   applyExpanded(true);
 }
 
-function toggleDetail(id) {
-  if (expandedId === id && pinnedId === id) {
+function toggleItem(id) {
+  if (expandAll) {
+    expandAll = false;
     expandedId = null;
-    pinnedId = null;
-    applyExpanded();
+    lastScrolledExpandedId = null;
+    applyExpanded(true);
     return;
   }
-  setExpanded(id, true);
+  if (expandedId === id) {
+    expandedId = null;
+  } else {
+    expandedId = id;
+  }
+  lastScrolledExpandedId = null;
+  applyExpanded(true);
+}
+
+function toggleAll() {
+  if (expandAll || expandedId) {
+    expandAll = false;
+    expandedId = null;
+  } else {
+    expandAll = true;
+    expandedId = null;
+  }
+  lastScrolledExpandedId = null;
+  applyExpanded();
 }
 
 function clearHoverTimers() {
@@ -197,40 +221,27 @@ function clearHoverTimers() {
     clearTimeout(hoverExpandTimer);
     hoverExpandTimer = null;
   }
-  if (hoverCollapseTimer) {
-    clearTimeout(hoverCollapseTimer);
-    hoverCollapseTimer = null;
-  }
 }
 
 function attachHover(row, item) {
   row.addEventListener('mouseenter', () => {
     clearHoverTimers();
-    if (pinnedId || expandedId === item.id) {
+    if (expandAll || expandedId === item.id) {
       return;
     }
     hoverExpandTimer = setTimeout(() => {
       hoverExpandTimer = null;
-      if (!pinnedId) {
-        setExpanded(item.id, false);
+      if (!expandAll) {
+        expandItem(item.id);
       }
     }, HOVER_EXPAND_MS);
   });
+  // 移开只取消还没触发的计时，已经展开的保持展开
   row.addEventListener('mouseleave', () => {
     if (hoverExpandTimer) {
       clearTimeout(hoverExpandTimer);
       hoverExpandTimer = null;
     }
-    if (pinnedId || expandedId !== item.id) {
-      return;
-    }
-    hoverCollapseTimer = setTimeout(() => {
-      hoverCollapseTimer = null;
-      if (!pinnedId && expandedId === item.id) {
-        expandedId = null;
-        applyExpanded();
-      }
-    }, 180);
   });
 }
 
@@ -263,7 +274,16 @@ function openContextMenu(x, y, item) {
     add('标记在读', () => post({ type: 'status', id: item.id, status: 'reading' }));
   }
   sep();
-  add(expandedId === item.id ? '收起详情' : '展开详情', () => toggleDetail(item.id));
+  add(isOpen(item.id) ? '收起详情' : '展开详情', () => {
+    if (expandAll) {
+      expandAll = false;
+      expandedId = null;
+      lastScrolledExpandedId = null;
+      applyExpanded(true);
+      return;
+    }
+    toggleItem(item.id);
+  });
   add('编辑', () => openEdit(item));
   sep();
   add('删除', () => post({ type: 'delete', id: item.id }));
@@ -304,7 +324,6 @@ function render() {
 
   if (expandedId && !uiState.items.some((item) => item.id === expandedId)) {
     expandedId = null;
-    pinnedId = null;
   }
 
   const activeItem = uiState.items.find((item) => item.id === uiState.activeId);
@@ -440,13 +459,6 @@ function renderItem(item, depth) {
     return b;
   };
   actions.append(
-    (() => {
-      const btn = mkAction(expandedId === item.id ? '⌃' : '⌄', '展开/收起详情', () =>
-        toggleDetail(item.id),
-      );
-      btn.classList.add('detail-btn');
-      return btn;
-    })(),
     mkAction('＋', '添加子节点', () => post({ type: 'add', parentId: item.id, groupId: item.group })),
     mkAction('✎', '编辑', () => openEdit(item)),
     mkAction('×', '删除（可从“恢复已删除”找回）', () => post({ type: 'delete', id: item.id })),
@@ -516,9 +528,12 @@ function renderItem(item, depth) {
   row.append(detail);
 
   row.onclick = () => {
-    uiState.activeId = item.id;
-    render();
-    post({ type: 'reveal', id: item.id });
+    const wasOpen = isOpen(item.id);
+    toggleItem(item.id);
+    if (!wasOpen) {
+      uiState.activeId = item.id;
+      post({ type: 'reveal', id: item.id, preserveFocus: true });
+    }
   };
   attachHover(row, item);
   row.addEventListener('contextmenu', (e) => {
@@ -633,6 +648,7 @@ function bind() {
     filter.group = e.target.value;
     render();
   });
+  $('toggleAll').addEventListener('click', toggleAll);
   document.addEventListener('click', closeContextMenu);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -722,7 +738,7 @@ window.addEventListener('message', (event) => {
   if (message.expandToken && message.expandToken !== lastExpandToken) {
     lastExpandToken = message.expandToken;
     expandedId = message.expandId || null;
-    pinnedId = message.expandId || null;
+    expandAll = false;
     lastScrolledExpandedId = null;
     const target = (message.items || []).find((item) => item.id === message.expandId);
     if (target && collapsed[target.group]) {

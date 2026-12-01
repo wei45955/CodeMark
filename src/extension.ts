@@ -203,7 +203,7 @@ export function activate(context: vscode.ExtensionContext): void {
     await reveal(bookmark.id);
   };
 
-  const reveal = async (id: string): Promise<void> => {
+  const reveal = async (id: string, preserveFocus = false): Promise<void> => {
     const bookmark = store.bookmarks.find((b) => b.id === id);
     if (!bookmark) {
       return;
@@ -217,6 +217,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const doc = await vscode.workspace.openTextDocument(uri);
       const editor = await vscode.window.showTextDocument(doc, {
         preview: true,
+        preserveFocus,
         selection: new vscode.Range(resolution.line - 1, 0, resolution.line - 1, 0),
       });
       const line = Math.min(resolution.line - 1, doc.lineCount - 1);
@@ -690,7 +691,9 @@ export function activate(context: vscode.ExtensionContext): void {
     await vscode.commands.executeCommand('codemark.notes.focus');
     void panel.postState();
   });
-  register('codemark.reveal', (id) => reveal(id as unknown as string));
+  register('codemark.reveal', (id, preserveFocus) =>
+    reveal(id as unknown as string, Boolean(preserveFocus)),
+  );
   register('codemark.focusEntry', (id) => panel.focusEntry(id as unknown as string));
   register('codemark.openRef', async () => {
     const editor = vscode.window.activeTextEditor;

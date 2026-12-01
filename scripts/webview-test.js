@@ -227,33 +227,43 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 (async () => {
   document.getElementById('stats').textContent.includes('3 条');
 
-  // 详情按钮：点一次收起，再点固定展开
-  const detailBtn = activeRow.querySelector('.detail-btn');
-  assert.ok(detailBtn, '应有详情按钮');
-  detailBtn.onclick({ stopPropagation() {} });
-  assert.ok(!activeRow.classList.contains('expanded'), '点击详情按钮应能收起');
-  detailBtn.onclick({ stopPropagation() {} });
-  assert.ok(activeRow.classList.contains('expanded'), '再次点击应固定展开');
+  // 顶部按钮：有展开项时先收起全部，再点展开全部
+  const toggleAllBtn = document.getElementById('toggleAll');
+  toggleAllBtn.dispatch('click');
+  assert.ok(!activeRow.classList.contains('expanded'), '有展开项时点顶部按钮应收起全部');
+  toggleAllBtn.dispatch('click');
+  assert.ok(activeRow.classList.contains('expanded'), '无展开项时点顶部按钮应展开全部');
+  assert.ok(rowB.classList.contains('expanded'), '展开全部应覆盖其它条目');
+  toggleAllBtn.dispatch('click');
+  assert.ok(!activeRow.classList.contains('expanded'), '再点应收起全部');
 
-  // 先收起，验证 hover 1.5s 展开、移出收起
-  detailBtn.onclick({ stopPropagation() {} });
-  assert.ok(!activeRow.classList.contains('expanded'));
+  // hover 1.5s 展开，移开后保持展开
   activeRow.dispatch('mouseenter');
   await sleep(1600);
   assert.ok(activeRow.classList.contains('expanded'), 'hover 1.5s 应展开');
   activeRow.dispatch('mouseleave');
   await sleep(320);
-  assert.ok(!activeRow.classList.contains('expanded'), '鼠标移出应收起');
+  assert.ok(activeRow.classList.contains('expanded'), '鼠标移开后不应收起');
+
+  // 点击条目：已展开则收起且不跳转；再点展开并跳转（不抢焦点）
+  const revealsBefore = posted.filter((m) => m.type === 'reveal').length;
+  activeRow.onclick();
+  assert.ok(!activeRow.classList.contains('expanded'), '点击已展开条目应收起');
+  assert.equal(
+    posted.filter((m) => m.type === 'reveal').length,
+    revealsBefore,
+    '收起时不应发送 reveal',
+  );
+  activeRow.onclick();
+  assert.ok(activeRow.classList.contains('expanded'), '点击未展开条目应展开');
+  assert.ok(
+    posted.some((m) => m.type === 'reveal' && m.id === 'a' && m.preserveFocus === true),
+    '展开时应跳转但保留侧栏焦点',
+  );
 
   // 点击添加按钮应发消息
   document.getElementById('add').onclick();
   assert.ok(posted.some((m) => m.type === 'add'), '添加按钮应发送 add');
-
-  // 状态切换消息
-  const row = list.children.find((c) => c.dataset && c.dataset.id === 'a');
-  assert.ok(row, '应能找到条目行');
-  row.onclick();
-  assert.ok(posted.some((m) => m.type === 'reveal' && m.id === 'a'), '点击行应发送 reveal');
 
   // 搜索过滤
   document.getElementById('search').value = 'event.go';
