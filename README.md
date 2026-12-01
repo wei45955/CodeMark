@@ -31,6 +31,39 @@ code --remote ssh-remote+<host> --install-extension codemark-0.1.0.vsix
 2. 左侧活动栏点 CodeMark 图标打开面板。
 3. 想串链路：把光标放到调用那一行，运行 **CodeMark: 追踪调用链**，按提示一跳一跳追，最后自动建树。
 
+## 跨分支 / Commit 书签
+
+书签可以绑定到某个分支或 commit，校验时直接读 git 对象，**不 checkout、不切分支、不改工作区**：
+
+```bash
+# 光标放在要标记的文件里，运行：
+CodeMark: 在分支/Commit 中打开当前文件
+```
+
+选一个本地分支或输入 6 位以上 commit，会打开一个只读视图；在只读视图里按 `Ctrl+Alt+K` 记书签，`anchor.ref` 会自动写进去。也可以直接编辑已有书签，在"绑定"里选分支/Commit。
+
+```json
+"anchor": {
+  "file": "agentrun/sandstorm/sandhub/internal/api/handlers/event.go",
+  "line": 20,
+  "text": "func (h *APIHandler) handleDescribeEventCenterEvents(c *gin.Context) {",
+  "ref": { "kind": "branch", "name": "feat/workbuddy-qos-v2" }
+}
+```
+
+- `branch` 每次"校验锚点"重新解析到最新 tip，不用改 JSONL。
+- `commit` 必须是至少 6 位十六进制。
+- ref 不存在、该 ref 下没有这个文件、锚点没命中，都会在面板和 `.report.json` 里明确报错，不会回退到当前分支。
+- 读取结果按 `(仓库, ref, 文件)` 分组并缓存 10 秒；同一文件只起一次 git 进程。
+
+## 行上标题与详情
+
+- 代码行上方显示一行标题：分组色圆点 + 分组 + 书签标题 + 摘要，摘要按**显示宽度**截断（中文按 2 列），超出加 `…`。
+- 点击标题 → 侧边栏聚焦、选中并固定展开详情，不走 CodeLens 那个慢 hover。
+- 面板条目 hover 1.5 秒临时展开详情，鼠标移出自动收起；点右侧 `⌄` 可固定展开。
+- 展开区字号 13px、行高 1.65，完整显示摘要、detail、路径、标签和 ref。
+- 书签行有分组色底纹和左侧色条（`codemark.highlightLine`）。
+
 ## 存储
 
 ```
@@ -78,6 +111,7 @@ AI 只负责它擅长的字段：相对路径、行号、**该行原文**、上�
 | CodeMark: 添加书签 | 当前行记一条（`Ctrl+Alt+K`） |
 | CodeMark: 添加为子节点 | 挂到已有书签下 |
 | CodeMark: 追踪调用链 | 沿定义/实现逐跳建树 |
+| CodeMark: 在分支/Commit 中打开当前文件 | 只读打开指定 ref 的内容，不切分支 |
 | CodeMark: 校准锚点 | 解析所有书签，生成 `.report.json`，自动跟随漂移 |
 | CodeMark: 把最近的书签重新锚定到当前行 | 内容改得太多时手动重挂 |
 | CodeMark: 导出 outline | 生成分组索引 + 每个分组一份树状目录 |
@@ -90,6 +124,8 @@ AI 只负责它擅长的字段：相对路径、行号、**该行原文**、上�
 ## 设置
 
 - `codemark.labelStyle`：`above`（默认，行上方一行标题）/ `inline`（行尾灰字）/ `both` / `off`
+- `codemark.lensSummaryWidth`：行上标题的总显示宽度，默认 80（中文按 2 列）
+- `codemark.highlightLine`：书签行底纹 + 左侧色条，默认开
 - `codemark.storageDir`：默认 `.vscode/.codemark`
 - `codemark.historyLimit`：默认 50 个快照
 - `codemark.traceDepth`：默认最多追 6 跳
@@ -101,6 +137,9 @@ AI 只负责它擅长的字段：相对路径、行号、**该行原文**、上�
 - 只在第一个工作区文件夹下工作（多根工作区暂未支持）。
 - 追踪调用链依赖语言服务（Go 用 gopls）；拿不到定义时退化为单跳。
 - `.vscode/` 可能被仓库 gitignore；需要跨机器同步时自行决定是否提交。
+- 跨分支书签要求本机有 `git` 命令；子模块/worktree 按最近的 `.git` 识别。
+- ref 内容缓存 10 秒；分支有新提交后运行一次 **CodeMark: 校验锚点** 即可强制刷新。
+- 分支/Commit 的只读视图是内容提供器文档，不能编辑保存；要改锚点请用面板的"重新锚定"。
 
 ## 开发
 

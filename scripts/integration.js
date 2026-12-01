@@ -4,6 +4,7 @@
  * 不覆盖 UI 渲染（webview 由浏览器执行）。
  */
 const assert = require('node:assert');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
@@ -24,6 +25,12 @@ class Uri {
   }
   static file(p) {
     return new Uri(path.resolve(p));
+  }
+  static from(components) {
+    const uri = new Uri(components.path || '/');
+    uri.scheme = components.scheme || 'file';
+    uri.query = components.query || '';
+    return uri;
   }
   static joinPath(base, ...parts) {
     return new Uri(path.join(base.path, ...parts));
@@ -126,6 +133,7 @@ const documents = new Map();
 
 const workspace = {
   workspaceFolders: [{ uri: rootUri, name: 'ws', index: 0 }],
+  textDocuments: [],
   getConfiguration: () => settings,
   asRelativePath: (uri) => path.relative(workspaceDir, uri.fsPath || uri.path).split(path.sep).join('/'),
   openTextDocument: async (uri) => {
@@ -138,6 +146,7 @@ const workspace = {
   onDidChangeConfiguration: () => ({ dispose: () => {} }),
   onDidChangeWorkspaceFolders: () => ({ dispose: () => {} }),
   onDidChangeTextDocument: () => ({ dispose: () => {} }),
+  registerTextDocumentContentProvider: () => ({ dispose: () => {} }),
   createFileSystemWatcher: () => ({
     onDidChange: () => ({ dispose: () => {} }),
     onDidCreate: () => ({ dispose: () => {} }),
@@ -419,8 +428,13 @@ async function run() {
   const lensDoc = makeDocument(fs.readFileSync(path.join(workspaceDir, 'api.go'), 'utf8'), path.join(workspaceDir, 'api.go'));
   const lenses = lensProvider.provideCodeLenses(lensDoc);
   assert.equal(lenses.length, 2, `期望 2 条 CodeLens，实际 ${lenses.length}`);
-  assert.equal(lenses[0].command.command, 'codemark.reveal');
+  assert.equal(lenses[0].command.command, 'codemark.focusEntry');
   assert.ok(lenses.some((l) => l.command.title.includes('数据面')), '标题应带分组名');
+  const { displayWidth } = require('../out/text');
+  assert.ok(
+    lenses.every((l) => displayWidth(l.command.title) <= 82),
+    `标题超出显示宽度：${lenses.map((l) => displayWidth(l.command.title))}`,
+  );
   assert.equal(lenses[0].range.start.line, 8);
   configValues.labelStyle = 'off';
   assert.equal(lensProvider.provideCodeLenses(lensDoc).length, 0, 'labelStyle=off 时不应有 CodeLens');
@@ -446,6 +460,119 @@ async function run() {
     historyFiles.some((f) => f.startsWith('legacy-bookmarks-')),
     '旧文件应在 history 留底',
   );
+
+  console.log('git ref: branch / commit / missing / no-ref');
+  const apiPath = path.join(workspaceDir, 'api.go');
+  const git = (...args) => execFileSync('git', ['-C', workspaceDir, ...args], { encoding: 'utf8' }).trim();
+  const gitCommit = (message) =>
+    execFileSync(
+      'git',
+      ['-C', workspaceDir, '-c', 'user.name=CodeMark Test', '-c', 'user.email=test@example.com', 'commit', '-m', message],
+      { encoding: 'utf8' },
+    );
+
+  git('-c', 'init.defaultBranch=master', 'init');
+  git('config', 'user.name', 'CodeMark Test');
+  git('config', 'user.email', 'test@example.com');
+  git('add', 'api.go');
+  gitCommit('master baseline');
+  const headBefore = git('rev-parse', '--abbrev-ref', 'HEAD');
+  assert.equal(headBefore, 'master');
+
+  git('checkout', '-b', 'feat/ref-b');
+  fs.writeFileSync(apiPath, `// branch b\n${fs.readFileSync(apiPath, 'utf8')}`);
+  git('add', 'api.go');
+  gitCommit('branch b: shift one line');
+  git('checkout', 'master');
+
+  const target = readBookmarks().find((b) => b.label === '入口开关');
+  assert.ok(target, '找不到入口开关');
+  const originalLine = target.anchor.line;
+
+  await commandHandlers.get('codemark.update')(target.id, {
+    ref: { kind: 'branch', name: 'feat/ref-b' },
+  });
+  await commandHandlers.get('codemark.validate')();
+  let after = readBookmarks().find((b) => b.id === target.id);
+  assert.equal(after.anchor.ref.kind, 'branch');
+  assert.equal(after.anchor.ref.name, 'feat/ref-b');
+  assert.equal(after.anchor.line, originalLine + 1, `分支内容应让行号 +1，实际 ${after.anchor.line}`);
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'master', '校验不能切换分支');
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', '校验不能改动工作区');
+
+  git('checkout', 'feat/ref-b');
+  fs.writeFileSync(apiPath, `// branch b2\n${fs.readFileSync(apiPath, 'utf8')}`);
+  git('add', 'api.go');
+  gitCommit('branch b: shift another line');
+  git('checkout', 'master');
+  await commandHandlers.get('codemark.validate')();
+  after = readBookmarks().find((b) => b.id === target.id);
+  assert.equal(after.anchor.line, originalLine + 2, 'branch 应跟随新 tip');
+
+  const short6 = git('rev-parse', '--short=6', 'feat/ref-b');
+  await commandHandlers.get('codemark.update')(target.id, {
+    ref: { kind: 'commit', name: short6 },
+  });
+  await commandHandlers.get('codemark.validate')();
+  after = readBookmarks().find((b) => b.id === target.id);
+  assert.equal(after.anchor.ref.kind, 'commit');
+  assert.equal(after.anchor.line, originalLine + 2, 'commit 应读到对应版本');
+
+  const beforeInvalid = JSON.stringify(after.anchor.ref);
+  errors.length = 0;
+  await commandHandlers.get('codemark.update')(target.id, {
+    ref: { kind: 'commit', name: short6.slice(0, 5) },
+  });
+  assert.ok(errors.some((e) => e.includes('Commit 必须是至少 6 位十六进制')), '5 位 commit 应报错');
+  after = readBookmarks().find((b) => b.id === target.id);
+  assert.equal(JSON.stringify(after.anchor.ref), beforeInvalid, '非法 commit 不应写入');
+  errors.length = 0; // 这条告警是预期内的
+
+  await commandHandlers.get('codemark.update')(target.id, {
+    ref: { kind: 'branch', name: 'feat/nope' },
+  });
+  await commandHandlers.get('codemark.validate')();
+  const refReport = JSON.parse(fs.readFileSync(path.join(storage, '.report.json'), 'utf8'));
+  const refIssue = refReport.issues.find((i) => i.id === target.id);
+  assert.ok(refIssue, '不存在的 ref 应出现在报告里');
+  assert.equal(refIssue.status, 'missing');
+  assert.ok(refIssue.error.includes('不存在'), refIssue.error);
+  after = readBookmarks().find((b) => b.id === target.id);
+  assert.equal(after.anchor.line, originalLine + 2, 'ref 失效不应改写行号');
+
+  const noRef = readBookmarks().find((b) => b.label === 'AI 写入的一条');
+  assert.equal(noRef.anchor.ref, undefined, '旧书签应保持无 ref');
+  const noRefIssue = refReport.issues.find((i) => i.id === noRef.id);
+  assert.ok(!noRefIssue || noRefIssue.status !== 'missing', '无 ref 的书签仍按工作区校验');
+
+  console.log('git ref: 文件在 ref 里不存在');
+  fs.writeFileSync(path.join(workspaceDir, 'only-master.go'), 'package onlymaster\n');
+  git('add', 'only-master.go');
+  gitCommit('only on master');
+  await commandHandlers.get('codemark.importText')(
+    JSON.stringify({
+      v: 1,
+      id: 'bm-ref-missing-file',
+      group: 'troubleshooting',
+      label: 'ref 里没有这个文件',
+      anchor: {
+        file: 'only-master.go',
+        line: 1,
+        text: 'package onlymaster',
+        ref: { kind: 'branch', name: 'feat/ref-b' },
+      },
+      source: 'human',
+    }),
+  );
+  await commandHandlers.get('codemark.validate')();
+  const fileReport = JSON.parse(fs.readFileSync(path.join(storage, '.report.json'), 'utf8'));
+  const fileIssue = fileReport.issues.find((i) => i.id === 'bm-ref-missing-file');
+  assert.ok(fileIssue, 'ref 缺文件应出现在报告里');
+  assert.equal(fileIssue.status, 'missing');
+  assert.ok(fileIssue.error.includes('下没有文件'), fileIssue.error);
+
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'master', '全程不能切换分支');
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', '全程不能改动工作区');
 
   console.log('legacy history snapshot migration');
   const indexPath = path.join(storage, 'history', 'index.json');

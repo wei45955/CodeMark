@@ -1,11 +1,13 @@
 import * as vscode from 'vscode';
 import { resolveAnchor } from './anchors';
-import { groupOf, normalizePath } from './schema';
+import { bookmarksForDocument } from './docMatch';
+import { groupOf } from './schema';
 import { Store } from './store';
+import { displayWidth, groupDot, truncateDisplay } from './text';
 
 /**
  * 在书签所在行的上方渲染一行标题（CodeLens）。
- * 行尾灰字在长行上几乎看不见，CodeLens 会实打实占一行，醒目得多。
+ * 标题尽量自解释：分组圆点 + 标题 + 截断后的摘要；详情靠点击进面板。
  */
 export class LensProvider implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<void>();
@@ -36,15 +38,36 @@ export class LensProvider implements vscode.CodeLensProvider, vscode.Disposable 
     return style === 'above' || style === 'both';
   }
 
+  private title(bookmark: {
+    label: string;
+    summary?: string;
+    group: string;
+    status: string;
+    anchor: { file: string; ref?: { kind: string; name: string } };
+  }): string {
+    const group = groupOf(this.store.config, bookmark.group);
+    const dot = groupDot(group.color);
+    const prefix = `${dot} ${group.name} · ${bookmark.label}`;
+    const maxWidth = vscode.workspace.getConfiguration('codemark').get('lensSummaryWidth', 80);
+    const separator = bookmark.summary ? ' — ' : '';
+    const remaining = Math.max(0, maxWidth - displayWidth(prefix + separator));
+    const summary = bookmark.summary && remaining > 8 ? truncateDisplay(bookmark.summary, remaining) : '';
+    const refMark = bookmark.anchor.ref ? (bookmark.anchor.ref.kind === 'branch' ? ' ⎇' : ' @') : '';
+    return `${prefix}${separator}${summary}${refMark}`;
+  }
+
   provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
     if (!this.enabled()) {
       return [];
     }
-    if (document.uri.scheme !== 'file' && document.uri.scheme !== 'vscode-remote') {
+    if (
+      document.uri.scheme !== 'file' &&
+      document.uri.scheme !== 'vscode-remote' &&
+      document.uri.scheme !== 'codemark-ref'
+    ) {
       return [];
     }
-    const rel = normalizePath(vscode.workspace.asRelativePath(document.uri, false));
-    const bookmarks = this.store.bookmarks.filter((b) => normalizePath(b.anchor.file) === rel);
+    const bookmarks = bookmarksForDocument(this.store, document);
     if (bookmarks.length === 0) {
       return [];
     }
@@ -52,33 +75,18 @@ export class LensProvider implements vscode.CodeLensProvider, vscode.Disposable 
     const lenses: { line: number; lens: vscode.CodeLens }[] = [];
     for (const bookmark of bookmarks) {
       const resolution = resolveAnchor(lines, bookmark.anchor);
-      if (resolution.status === 'missing') {
+      if (resolution.status === 'stale') {
         continue;
       }
-      const group = groupOf(this.store.config, bookmark.group);
-      const icon =
-        resolution.status === 'stale'
-          ? '$(warning)'
-          : bookmark.status === 'done'
-            ? '$(check)'
-            : bookmark.status === 'reading'
-              ? '$(bookmark)'
-              : '$(circle-outline)';
-      const title = `${icon} ${group.name} · ${bookmark.label}`;
-      const tooltip = [
-        bookmark.summary,
-        `${bookmark.anchor.file}:${resolution.line}`,
-        resolution.status === 'moved' ? `行号已漂移 ${resolution.delta} 行` : '',
-        '点击在 CodeMark 面板中选中',
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const prefix = resolution.status === 'fuzzy' ? '⚠️ ' : '';
+      const title = `${prefix}${this.title(bookmark)}`;
+      const tooltip = `${bookmark.anchor.file}:${resolution.line} · 点击在侧边栏展开详情`;
       const range = new vscode.Range(resolution.line - 1, 0, resolution.line - 1, 0);
       lenses.push({
         line: resolution.line,
         lens: new vscode.CodeLens(range, {
           title,
-          command: 'codemark.reveal',
+          command: 'codemark.focusEntry',
           arguments: [bookmark.id],
           tooltip,
         }),

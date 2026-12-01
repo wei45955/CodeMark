@@ -7,6 +7,13 @@ let editingId = null;
 let dirtyForm = false;
 let activeEl = null;
 let lastActiveId;
+let expandedId = null;
+let pinnedId = null;
+let lastExpandToken = 0;
+let lastScrolledExpandedId = null;
+let hoverExpandTimer = null;
+let hoverCollapseTimer = null;
+const HOVER_EXPAND_MS = 1500;
 
 const $ = (id) => document.getElementById(id);
 
@@ -106,6 +113,98 @@ function el(tag, className, text) {
   return node;
 }
 
+function rowOf(id) {
+  return $('list').children.find((node) => node.dataset && node.dataset.id === id);
+}
+
+function applyExpanded(forceScroll) {
+  const list = $('list');
+  for (const row of list.children) {
+    if (!row.dataset || !row.dataset.id) {
+      continue;
+    }
+    const open = row.dataset.id === expandedId;
+    row.classList.toggle('expanded', open);
+    const detail = row.querySelector ? row.querySelector('.detail') : null;
+    if (detail) {
+      detail.classList.toggle('hidden', !open);
+    }
+    const btn = row.querySelector ? row.querySelector('.detail-btn') : null;
+    if (btn) {
+      btn.textContent = open ? '⌃' : '⌄';
+      btn.title = open ? '收起详情' : '展开详情';
+    }
+  }
+  if (expandedId && (forceScroll || expandedId !== lastScrolledExpandedId)) {
+    const row = rowOf(expandedId);
+    if (row) {
+      row.scrollIntoView({ block: 'nearest' });
+      lastScrolledExpandedId = expandedId;
+    }
+  }
+  if (!expandedId) {
+    lastScrolledExpandedId = null;
+  }
+}
+
+function setExpanded(id, pin) {
+  expandedId = id;
+  pinnedId = pin ? id : null;
+  applyExpanded(true);
+}
+
+function toggleDetail(id) {
+  if (expandedId === id && pinnedId === id) {
+    expandedId = null;
+    pinnedId = null;
+    applyExpanded();
+    return;
+  }
+  setExpanded(id, true);
+}
+
+function clearHoverTimers() {
+  if (hoverExpandTimer) {
+    clearTimeout(hoverExpandTimer);
+    hoverExpandTimer = null;
+  }
+  if (hoverCollapseTimer) {
+    clearTimeout(hoverCollapseTimer);
+    hoverCollapseTimer = null;
+  }
+}
+
+function attachHover(row, item) {
+  row.addEventListener('mouseenter', () => {
+    clearHoverTimers();
+    if (pinnedId || expandedId === item.id) {
+      return;
+    }
+    hoverExpandTimer = setTimeout(() => {
+      hoverExpandTimer = null;
+      if (!pinnedId) {
+        setExpanded(item.id, false);
+      }
+    }, HOVER_EXPAND_MS);
+  });
+  row.addEventListener('mouseleave', () => {
+    if (hoverExpandTimer) {
+      clearTimeout(hoverExpandTimer);
+      hoverExpandTimer = null;
+    }
+    if (pinnedId || expandedId !== item.id) {
+      return;
+    }
+    hoverCollapseTimer = setTimeout(() => {
+      hoverCollapseTimer = null;
+      if (!pinnedId && expandedId === item.id) {
+        expandedId = null;
+        applyExpanded();
+      }
+    }, 180);
+  });
+}
+
 function render() {
   const list = $('list');
   const empty = $('empty');
@@ -129,6 +228,11 @@ function render() {
 
   const items = uiState.items.filter(matches);
   const depths = displayDepths(items);
+
+  if (expandedId && !uiState.items.some((item) => item.id === expandedId)) {
+    expandedId = null;
+    pinnedId = null;
+  }
 
   const activeItem = uiState.items.find((item) => item.id === uiState.activeId);
   const activeVisible = items.some((item) => item.id === uiState.activeId);
@@ -192,6 +296,7 @@ function render() {
   if (activeEl || !uiState.activeId) {
     lastActiveId = uiState.activeId;
   }
+  applyExpanded();
 
   const stats = uiState.stats || {};
   $('stats').textContent = `${stats.total || 0} 条 · 已读 ${stats.done || 0} · 待修复 ${stats.stale || 0}`;
@@ -206,7 +311,13 @@ function render() {
 }
 
 function renderItem(item, depth) {
-  const row = el('div', item.id === uiState.activeId ? 'item selected' : 'item');
+  const row = el('div', 'item');
+  if (item.id === uiState.activeId) {
+    row.classList.add('selected');
+  }
+  if (item.id === expandedId) {
+    row.classList.add('expanded');
+  }
   row.dataset.id = item.id;
   row.style.paddingLeft = `${8 + depth * 13}px`;
   if (item.id === uiState.activeId) {
@@ -253,6 +364,13 @@ function renderItem(item, depth) {
     return b;
   };
   actions.append(
+    (() => {
+      const btn = mkAction(expandedId === item.id ? '⌃' : '⌄', '展开/收起详情', () =>
+        toggleDetail(item.id),
+      );
+      btn.classList.add('detail-btn');
+      return btn;
+    })(),
     mkAction('＋', '添加子节点', () => post({ type: 'add', parentId: item.id, groupId: item.group })),
     mkAction('✎', '编辑', () => openEdit(item)),
     mkAction('×', '删除（可从“恢复已删除”找回）', () => post({ type: 'delete', id: item.id })),
@@ -270,9 +388,25 @@ function renderItem(item, depth) {
     }
     row2.append(tags);
   }
+  if (item.refLabel) {
+    const ref = el('span', 'badge ref', item.refLabel);
+    ref.title = item.refLabel.startsWith('⎇')
+      ? '绑定的分支：校验时读取该分支最新内容'
+      : '绑定的 Commit';
+    row2.append(ref);
+  }
+  if (item.error) {
+    const err = el('span', 'tag', '读取失败');
+    err.style.color = 'var(--vscode-errorForeground, #f14c4c)';
+    err.title = item.error;
+    row2.append(err);
+  }
   if (item.resolveStatus === 'stale' || item.resolveStatus === 'missing') {
     const warn = el('span', 'tag', item.resolveText);
     warn.style.color = 'var(--vscode-errorForeground, #f14c4c)';
+    if (item.error) {
+      warn.title = item.error;
+    }
     row2.append(warn);
   }
 
@@ -280,6 +414,29 @@ function renderItem(item, depth) {
   if (item.summary) {
     row.append(el('div', 'summary', item.summary));
   }
+
+  const detail = el('div', 'detail hidden');
+  if (item.summary) {
+    detail.append(el('div', 'detail-summary', item.summary));
+  }
+  if (item.detail) {
+    detail.append(el('div', 'detail-body', item.detail));
+  }
+  const meta = el('div', 'detail-meta');
+  meta.append(el('span', null, `${item.file}:${item.resolvedLine}`));
+  if (item.refLabel) {
+    meta.append(el('span', null, ` · ${item.refLabel}`));
+  }
+  if (item.tags.length > 0) {
+    meta.append(el('span', null, ` · ${item.tags.map((t) => `#${t}`).join(' ')}`));
+  }
+  detail.append(meta);
+  if (item.error) {
+    detail.append(el('div', 'detail-error', item.error));
+  }
+  detail.addEventListener('click', (e) => e.stopPropagation());
+  row.append(detail);
+
   const tip = [item.label, item.summary, `${item.file}:${item.resolvedLine}`];
   if (item.scope && item.scope.length > 0) {
     tip.push(item.scope.join(' › '));
@@ -290,6 +447,7 @@ function renderItem(item, depth) {
     render();
     post({ type: 'reveal', id: item.id });
   };
+  attachHover(row, item);
   return row;
 }
 
@@ -302,6 +460,10 @@ function openEdit(item) {
   $('f-detail').value = item.detail || '';
   $('f-tags').value = (item.tags || []).join(', ');
   $('f-status').value = item.status || 'todo';
+  const ref = item.ref;
+  $('f-ref-kind').value = ref ? ref.kind : '';
+  $('f-ref-name').value = ref ? ref.name : '';
+  $('f-ref-name').disabled = !ref;
   $('f-anchor').textContent = `锚点：${item.file}:${item.line}（解析到 ${item.resolvedLine}，${item.resolveText}）`;
 
   const groupSelect = $('f-group');
@@ -351,6 +513,22 @@ function saveEdit() {
     $('f-label').focus();
     return;
   }
+  const kindSel = $('f-ref-kind').value;
+  const refName = $('f-ref-name').value.trim();
+  let ref = null;
+  if (kindSel || refName) {
+    if (!refName) {
+      $('f-anchor').textContent = '绑定了分支/Commit 就必须填名称；留空请选“当前工作区”';
+      return;
+    }
+    const kind =
+      kindSel === 'commit' || (!kindSel && /^[0-9a-f]{6,40}$/i.test(refName)) ? 'commit' : 'branch';
+    if (kind === 'commit' && !/^[0-9a-f]{6,40}$/i.test(refName)) {
+      $('f-anchor').textContent = 'Commit 需要至少 6 位十六进制';
+      return;
+    }
+    ref = { kind, name: refName };
+  }
   const patch = {
     label,
     summary: $('f-summary').value.trim(),
@@ -362,6 +540,7 @@ function saveEdit() {
       .map((t) => t.trim())
       .filter(Boolean),
     parentId: $('f-parent').value || null,
+    ref,
   };
   post({ type: 'update', id: editingId, patch });
   closeModal();
@@ -375,6 +554,13 @@ function bind() {
   $('groupFilter').addEventListener('change', (e) => {
     filter.group = e.target.value;
     render();
+  });
+  $('f-ref-kind').addEventListener('change', (e) => {
+    const kind = e.target.value;
+    $('f-ref-name').disabled = !kind;
+    if (!kind) {
+      $('f-ref-name').value = '';
+    }
   });
   $('statusFilter').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-status]');
@@ -447,6 +633,13 @@ window.addEventListener('message', (event) => {
     if (active && collapsed[active.group]) {
       collapsed[active.group] = false;
     }
+  }
+  if (message.expandToken && message.expandToken !== lastExpandToken) {
+    lastExpandToken = message.expandToken;
+    expandedId = message.expandId || null;
+    pinnedId = message.expandId || null;
+    lastScrolledExpandedId = null;
+    clearHoverTimers();
   }
   const groupFilter = $('groupFilter');
   const current = groupFilter.value;

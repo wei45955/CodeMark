@@ -43,7 +43,8 @@
     "before": ["前两行"],
     "after": ["后一行"],
     "symbol": "handleSystemRequest",
-    "scope": ["func handleSystemRequest", "switch ...", "case ..."]
+    "scope": ["func handleSystemRequest", "switch ...", "case ..."],
+    "ref": { "kind": "branch", "name": "feat/x" }
   },
   "source": "human|ai",
   "confidence": "high|low",
@@ -71,6 +72,16 @@
 - 上下文得分 = `before`/`after` 命中比例，用于区分同名行。
 - `validate` 会把 `moved` 静默回写行号（history 记一条"跟随锚点漂移"），`fuzzy`/`stale` 只报告不动。
 - `.report.json` 是给 AI 回读的自纠清单。
+
+## 4.1 Git ref（可选）
+
+- `anchor.ref` 只允许 `branch` / `commit`；不写则完全走工作区。
+- `branch` 存名字，每次 `validate` 重新 `git rev-parse refs/heads/<name>` 到最新 tip；`commit` 至少 6 位十六进制。
+- 读取走 `git show <refs/heads/name|hash>:<repo-relative-path>`，**从不 checkout/switch**；即使当前分支已经是目标分支也不切。
+- 从文件往上找最近的 `.git`（支持 worktree 的 `.git` 文件）确定仓库，`anchor.file` 仍是工作区相对路径。
+- 按 `(repo, ref, path)` 缓存 10 秒；`validate` 调 `refreshRefs()` 清空。`resolveAll` 按来源分组，每个文件/ref 只起一次 git 进程。
+- 失败时返回 `Resolution.error`（ref 不存在 / ref 下没有文件 / 锚点未命中），不静默回退当前分支。
+- 只读视图用自建 `codemark-ref:` 内容提供器渲染，在这个视图里按 `Ctrl+Alt+K` 会自动把 ref 写进 `anchor.ref`。
 
 ## 5. 结构与链路
 
@@ -122,13 +133,20 @@ skills.md + config.json ──读──▶ AI ──追加──▶ groups/<grou
 
 ## 8. 代码里的标题与面板选中
 
-- 默认 `labelStyle=above`：用 **CodeLens** 在书签行上方单独占一行渲染标题，点击即跳转并在面板选中。行尾 `after` decoration 在长行上几乎看不见，所以降级为可选项。
-- CodeLens 被关闭时自动退回行尾标签，避免"什么都没显示"。
-- 行级 hover 始终保留（`above` 模式也有），显示摘要、详情、标签。
-- 面板维护 `activeId`：点击条目、点 CodeLens、`codemark.reveal`、光标落到书签行都会更新；webview 高亮并把该条滚到可见区域，同时自动展开所在分组。
+- 默认 `labelStyle=above`：用 **CodeLens** 在书签行上方单独占一行渲染标题。CodeLens 是 VS Code 里唯一能"独占一行"的组件；它的 tooltip 由 VS Code 控制、延迟高，所以详情不依赖 hover。
+- 标题自解释：分组色圆点（CodeLens 不支持单条着色）+ 分组 + 标题 + 摘要；摘要按**显示宽度**截断（中文 2 列），总宽由 `lensSummaryWidth` 控制，默认 80。
+- 点击标题 → `codemark.focusEntry`：编辑器定位（保留焦点）、侧边栏聚焦、条目高亮并**固定展开**详情。
+- 面板条目 hover 1.5 秒临时展开，移出 180ms 收起；点右侧 `⌄` 或 CodeLens 可固定展开。展开区 13px/1.65，显示完整 summary、detail、路径、标签、ref。
+- 书签行加分组色底纹和左侧 2px 色条（`highlightLine`），解决 CodeLens 文字偏灰的问题。
+- 行级 hover 始终保留（普通编辑器 hover），显示完整详情。
+- 面板维护 `activeId`：点击条目、点 CodeLens、`codemark.reveal`、光标落到书签行都会更新；webview 高亮并滚到可见区域，同时自动展开所在分组。
+- `Resolver.resolveAll` 按文件 / (ref, 文件) 分组读取，避免每条书签一次远程 stat；ref 内容另有 10 秒缓存。
 
 ## 9. 已知限制 / 下一步
 
+- 跨分支书签要求本机有 `git`；子模块/worktree 按最近的 `.git` 识别。
+- ref 内容缓存 10 秒，`validate` 会清空；分支新提交要再跑一次校验才会刷新面板。
+- 分支/Commit 的只读视图不能编辑保存；改锚点用面板的"重新锚定"。
 - 多根工作区未支持（只取第一个 folder）。
 - group id 建议用 ASCII；非 ASCII 会被替换成短横线，多个中文分组可能落到同一个 `group.jsonl`（条目仍按 `group` 字段区分，但文件不再隔离）。
 - 旧版单文件 `bookmarks.jsonl` 只做一次性迁移，迁移前的内容会留底到 `history/legacy-bookmarks-*.jsonl`。

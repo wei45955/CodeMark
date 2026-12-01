@@ -60,6 +60,11 @@
         "category": "CodeMark"
       },
       {
+        "command": "codemark.openRef",
+        "title": "在分支/Commit 中打开当前文件",
+        "category": "CodeMark"
+      },
+      {
         "command": "codemark.open",
         "title": "打开阅读笔记",
         "category": "CodeMark"
@@ -164,6 +169,10 @@
         {
           "command": "codemark.trace",
           "group": "codemark@2"
+        },
+        {
+          "command": "codemark.openRef",
+          "group": "codemark@3"
         }
       ],
       "view/title": [
@@ -198,6 +207,18 @@
           ],
           "default": "above",
           "description": "书签标题在代码里的展示方式。"
+        },
+        "codemark.lensSummaryWidth": {
+          "type": "number",
+          "default": 80,
+          "minimum": 40,
+          "maximum": 240,
+          "description": "行上标题的总显示宽度（中文按 2 列算），超出截断并加省略号。"
+        },
+        "codemark.highlightLine": {
+          "type": "boolean",
+          "default": true,
+          "description": "给书签所在行加分组色底纹和左侧色条。"
         },
         "codemark.historyLimit": {
           "type": "number",

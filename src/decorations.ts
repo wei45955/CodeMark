@@ -1,16 +1,30 @@
 import * as vscode from 'vscode';
 import { resolveAnchor } from './anchors';
-import { normalizePath } from './schema';
+import { bookmarksForDocument } from './docMatch';
+import { groupOf } from './schema';
 import { Store } from './store';
 import { Bookmark } from './types';
-import { groupOf } from './schema';
 
 const MAX_LABEL = 48;
 
+function rgba(hex: string, alpha: number): string {
+  const value = hex.replace('#', '');
+  const full = value.length === 3 ? value.split('').map((c) => c + c).join('') : value;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  if ([r, g, b].some((n) => Number.isNaN(n))) {
+    return `rgba(128, 128, 128, ${alpha})`;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 export class Decorator implements vscode.Disposable {
   private readonly types = new Map<string, vscode.TextEditorDecorationType>();
+  private readonly lineTypes = new Map<string, vscode.TextEditorDecorationType>();
   private readonly disposables: vscode.Disposable[] = [];
   private readonly timers = new Map<string, NodeJS.Timeout>();
+  private hoverDecoration?: vscode.TextEditorDecorationType;
 
   constructor(private readonly store: Store, private readonly root: vscode.Uri) {
     this.disposables.push(
@@ -35,7 +49,7 @@ export class Decorator implements vscode.Disposable {
       }),
       this.store.onDidChange(() => this.refreshAll()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('codemark.labelStyle')) {
+        if (e.affectsConfiguration('codemark.labelStyle') || e.affectsConfiguration('codemark.highlightLine')) {
           this.refreshAll();
         }
       }),
@@ -61,7 +75,21 @@ export class Decorator implements vscode.Disposable {
     return type;
   }
 
-  private hoverDecoration?: vscode.TextEditorDecorationType;
+  private lineTypeFor(color: string): vscode.TextEditorDecorationType {
+    const key = color.toLowerCase();
+    let type = this.lineTypes.get(key);
+    if (!type) {
+      type = vscode.window.createTextEditorDecorationType({
+        isWholeLine: true,
+        backgroundColor: rgba(color, 0.07),
+        borderWidth: '0 0 0 2px',
+        borderStyle: 'solid',
+        borderColor: color,
+      });
+      this.lineTypes.set(key, type);
+    }
+    return type;
+  }
 
   private hoverType(): vscode.TextEditorDecorationType {
     if (!this.hoverDecoration) {
@@ -87,6 +115,9 @@ export class Decorator implements vscode.Disposable {
     for (const t of this.types.values()) {
       t.dispose();
     }
+    for (const t of this.lineTypes.values()) {
+      t.dispose();
+    }
     this.hoverDecoration?.dispose();
   }
 
@@ -108,6 +139,9 @@ export class Decorator implements vscode.Disposable {
     for (const type of this.types.values()) {
       editor.setDecorations(type, []);
     }
+    for (const type of this.lineTypes.values()) {
+      editor.setDecorations(type, []);
+    }
     if (this.hoverDecoration) {
       editor.setDecorations(this.hoverDecoration, []);
     }
@@ -119,8 +153,7 @@ export class Decorator implements vscode.Disposable {
       this.clear(editor);
       return;
     }
-    const docRel = normalizePath(vscode.workspace.asRelativePath(editor.document.uri, false));
-    const bookmarks = this.store.bookmarks.filter((b) => normalizePath(b.anchor.file) === docRel);
+    const bookmarks = bookmarksForDocument(this.store, editor.document);
     if (bookmarks.length === 0) {
       this.clear(editor);
       return;
@@ -130,6 +163,7 @@ export class Decorator implements vscode.Disposable {
       .getConfiguration('editor', editor.document.uri)
       .get('codeLens', true);
     const showInline = style === 'inline' || style === 'both' || (style === 'above' && !codeLensOn);
+    const highlightLine = vscode.workspace.getConfiguration('codemark').get('highlightLine', true);
 
     const lines = editor.document.getText().split(/\r?\n/);
     const grouped = new Map<number, { bookmark: Bookmark; score: number }[]>();
@@ -145,6 +179,7 @@ export class Decorator implements vscode.Disposable {
 
     const hoverOptions: vscode.DecorationOptions[] = [];
     const byColor = new Map<string, vscode.DecorationOptions[]>();
+    const lineByColor = new Map<string, vscode.DecorationOptions[]>();
     for (const [line, items] of grouped) {
       items.sort((a, b) => b.score - a.score);
       const label = items
@@ -168,14 +203,21 @@ export class Decorator implements vscode.Disposable {
         if (b.detail) {
           hover.appendMarkdown(`${b.detail}  \n`);
         }
+        const ref = b.anchor.ref ? (b.anchor.ref.kind === 'branch' ? ` · ⎇ ${b.anchor.ref.name}` : ` · @${b.anchor.ref.name}`) : '';
         hover.appendMarkdown(
-          `\`${b.anchor.file}:${line}\` · ${g.name}${b.tags.length ? ` · ${b.tags.map((t) => `#${t}`).join(' ')}` : ''}  \n`,
+          `\`${b.anchor.file}:${line}\` · ${g.name}${ref}${b.tags.length ? ` · ${b.tags.map((t) => `#${t}`).join(' ')}` : ''}  \n`,
         );
       }
-      hover.appendMarkdown(`\n---\n通过面板编辑 · 点击行号后按 \`Ctrl+Alt+K\` 可再记一条`);
+      hover.appendMarkdown(`\n---\n点击行上方标题在面板展开详情`);
       hover.isTrusted = false;
 
       hoverOptions.push({ range, hoverMessage: hover });
+
+      if (highlightLine) {
+        const list = lineByColor.get(group.color.toLowerCase()) ?? [];
+        list.push({ range });
+        lineByColor.set(group.color.toLowerCase(), list);
+      }
 
       if (showInline) {
         const list = byColor.get(group.color.toLowerCase()) ?? [];
@@ -189,12 +231,19 @@ export class Decorator implements vscode.Disposable {
     }
 
     editor.setDecorations(this.hoverType(), hoverOptions);
+    for (const [color, type] of this.lineTypes) {
+      editor.setDecorations(type, lineByColor.get(color) ?? []);
+    }
+    for (const [color, options] of lineByColor) {
+      if (!this.lineTypes.has(color)) {
+        editor.setDecorations(this.lineTypeFor(color), options);
+      }
+    }
     for (const [color, type] of this.types) {
-      const options = byColor.get(color) ?? [];
-      editor.setDecorations(type, options);
+      editor.setDecorations(type, byColor.get(color) ?? []);
     }
     for (const [color, options] of byColor) {
-      if (!this.types.has(color.toLowerCase())) {
+      if (!this.types.has(color)) {
         editor.setDecorations(this.typeFor(color), options);
       }
     }

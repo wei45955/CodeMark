@@ -2,13 +2,16 @@ import * as vscode from 'vscode';
 import { arrange, rootOf } from './arrange';
 import { buildAiPrompt, buildReport } from './aiDocs';
 import { Decorator } from './decorations';
+import { bookmarksForDocument, fileOfUri, refOfUri, sameRef } from './docMatch';
+import { GitRefReader } from './gitRefs';
 import { LensProvider } from './lenses';
 import { PanelProvider } from './panel';
+import { REF_SCHEME, RefDocumentProvider, parseRefDocUri, refDocUri } from './refDocs';
 import { healAnchors, Resolver } from './resolver';
 import { collectTags, nextId, normalizePath, nowIso, parseBookmarks } from './schema';
 import { collectCalls, definitionAt, describeScope, resolveCallPosition, functionRange } from './scope';
 import { Store } from './store';
-import { Bookmark, BookmarkStatus, DEFAULT_GROUP } from './types';
+import { Bookmark, BookmarkStatus, DEFAULT_GROUP, GitRef } from './types';
 
 let output: vscode.OutputChannel;
 
@@ -49,12 +52,17 @@ export function activate(context: vscode.ExtensionContext): void {
   const historyLimit = config.get('historyLimit', 50);
 
   const folder: vscode.WorkspaceFolder | undefined = vscode.workspace.workspaceFolders?.[0];
-  let store = folder
-    ? new Store(folder.uri, storageRel, historyLimit)
-    : new Store(vscode.Uri.file('/nonexistent'), storageRel, historyLimit);
-  let resolver = new Resolver(store.root);
+  const root = folder?.uri ?? vscode.Uri.file('/nonexistent');
+  let store = new Store(root, storageRel, historyLimit);
+  const git = new GitRefReader(root);
+  let resolver = new Resolver(root, git);
+  const refDocs = new RefDocumentProvider(git);
+  context.subscriptions.push(
+    git,
+    refDocs,
+    vscode.workspace.registerTextDocumentContentProvider(REF_SCHEME, refDocs),
+  );
   if (folder) {
-    resolver = new Resolver(folder.uri);
     void store.reload();
   }
 
@@ -141,6 +149,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const s = await ensure();
     const doc = editor.document;
+    const refInfo = parseRefDocUri(doc.uri);
+    const file = refInfo ? refInfo.file : relPath(doc.uri);
     const line = editor.selection.active.line;
     const { symbol, scope } = await describeScope(doc, line);
     const lineText = doc.lineAt(line).text;
@@ -173,13 +183,14 @@ export function activate(context: vscode.ExtensionContext): void {
       parentId: args?.parentId ?? null,
       order: siblings.length + 1,
       anchor: {
-        file: relPath(doc.uri),
+        file,
         line: line + 1,
         text: lineText.trim(),
         before: [doc.lineAt(Math.max(0, line - 2)).text.trim(), doc.lineAt(Math.max(0, line - 1)).text.trim()],
         after: line + 1 < doc.lineCount ? [doc.lineAt(line + 1).text.trim()] : [],
         symbol,
         scope,
+        ref: refInfo?.ref,
       },
       source: 'human',
       createdAt: now,
@@ -199,7 +210,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     panel.setActive(id);
     const resolution = await resolver.resolve(bookmark);
-    const uri = vscode.Uri.joinPath(store.root, bookmark.anchor.file);
+    const uri = bookmark.anchor.ref
+      ? refDocUri(bookmark.anchor.file, bookmark.anchor.ref)
+      : vscode.Uri.joinPath(store.root, bookmark.anchor.file);
     try {
       const doc = await vscode.workspace.openTextDocument(uri);
       const editor = await vscode.window.showTextDocument(doc, {
@@ -226,9 +239,8 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!editor) {
         return;
       }
-      const rel = relPath(editor.document.uri);
       const line = editor.selection.active.line + 1;
-      const inFile = store.bookmarks.filter((b) => normalizePath(b.anchor.file) === rel);
+      const inFile = bookmarksForDocument(store, editor.document);
       if (inFile.length === 0) {
         return;
       }
@@ -277,6 +289,25 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     if (Array.isArray(patch.tags)) {
       next.tags = patch.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
+    }
+    if (patch.ref !== undefined) {
+      if (patch.ref === null) {
+        next.anchor = { ...next.anchor };
+        delete next.anchor.ref;
+      } else if (typeof patch.ref === 'object') {
+        const raw = patch.ref as { kind?: unknown; name?: unknown };
+        const kind = raw.kind === 'commit' ? 'commit' : 'branch';
+        const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+        if (!name) {
+          void vscode.window.showWarningMessage('分支/Commit 不能为空，留空请选择“当前工作区”。');
+          return;
+        }
+        if (kind === 'commit' && !/^[0-9a-f]{6,40}$/i.test(name)) {
+          void vscode.window.showWarningMessage('Commit 必须是至少 6 位十六进制。');
+          return;
+        }
+        next.anchor = { ...next.anchor, ref: { kind, name } };
+      }
     }
     if (patch.parentId !== undefined) {
       const parentId = typeof patch.parentId === 'string' && patch.parentId ? patch.parentId : null;
@@ -443,6 +474,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const validate = async (): Promise<void> => {
     const s = await ensure();
+    resolver.refreshRefs();
     const before = await resolver.resolveAll(s.bookmarks);
     if (s.parseErrors.length > 0) {
       log(`解析告警：\n${s.parseErrors.join('\n')}`);
@@ -524,10 +556,8 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     const arr = arrange(store.bookmarks);
-    const rel = relPath(editor.document.uri);
     const cursor = editor.selection.active.line + 1;
-    const inFile = store.bookmarks
-      .filter((b) => b.anchor.file === rel)
+    const inFile = bookmarksForDocument(store, editor.document)
       .map((b) => ({ b, line: b.anchor.line }))
       .sort((a, b) => a.line - b.line);
     if (inFile.length === 0) {
@@ -561,9 +591,13 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     const s = await ensure();
-    const rel = relPath(editor.document.uri);
+    const file = fileOfUri(editor.document.uri);
+    if (!file) {
+      return;
+    }
+    const ref = refOfUri(editor.document.uri);
     const line = editor.selection.active.line;
-    const candidates = s.bookmarks.filter((b) => b.anchor.file === rel);
+    const candidates = s.bookmarks.filter((b) => b.anchor.file === file && sameRef(b.anchor.ref, ref));
     if (candidates.length === 0) {
       void vscode.window.showInformationMessage('当前文件没有书签。');
       return;
@@ -586,7 +620,7 @@ export function activate(context: vscode.ExtensionContext): void {
         ? {
             ...b,
             anchor: {
-              file: rel,
+              file,
               line: line + 1,
               text: lineText.trim(),
               before: [
@@ -594,6 +628,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 editor.document.lineAt(Math.max(0, line - 1)).text.trim(),
               ],
               after: line + 1 < editor.document.lineCount ? [editor.document.lineAt(line + 1).text.trim()] : [],
+              ref,
               symbol,
               scope,
             },
@@ -656,6 +691,70 @@ export function activate(context: vscode.ExtensionContext): void {
     void panel.postState();
   });
   register('codemark.reveal', (id) => reveal(id as unknown as string));
+  register('codemark.focusEntry', (id) => panel.focusEntry(id as unknown as string));
+  register('codemark.openRef', async () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      void vscode.window.showWarningMessage('先在编辑器里打开一个文件。');
+      return;
+    }
+    const file = fileOfUri(editor.document.uri);
+    if (!file) {
+      void vscode.window.showWarningMessage('当前文件不在工作区内。');
+      return;
+    }
+    const kindPick = await vscode.window.showQuickPick(
+      [
+        { label: '$(git-branch) 分支', value: 'branch' as const },
+        { label: '$(git-commit) Commit', value: 'commit' as const },
+      ],
+      { title: '在哪个 ref 中打开当前文件？', placeHolder: '只读，不切换工作区' },
+    );
+    if (!kindPick) {
+      return;
+    }
+    let name: string | undefined;
+    if (kindPick.value === 'branch') {
+      const branches = await git.branches(file);
+      const manual = { label: '$(edit) 手动输入…' };
+      const picked = await vscode.window.showQuickPick(
+        [...branches.map((b) => ({ label: b })), manual],
+        { title: '选择分支', placeHolder: '只读取该分支内容，不切换工作区' },
+      );
+      if (!picked) {
+        return;
+      }
+      name = picked.label === manual.label ? await vscode.window.showInputBox({ prompt: '分支名' }) : picked.label;
+    } else {
+      name = await vscode.window.showInputBox({
+        title: 'Commit',
+        prompt: '至少 6 位十六进制',
+        validateInput: (value) =>
+          /^[0-9a-f]{6,40}$/i.test(value.trim()) ? undefined : '至少 6 位十六进制',
+      });
+    }
+    if (!name || !name.trim()) {
+      return;
+    }
+    const ref: GitRef = { kind: kindPick.value, name: name.trim() };
+    const uri = refDocUri(file, ref);
+    try {
+      const doc = await vscode.workspace.openTextDocument(uri);
+      const first = doc.getText().split(/\r?\n/, 1)[0] ?? '';
+      if (first.startsWith('// CodeMark: ')) {
+        void vscode.window.showWarningMessage(first.replace('// CodeMark: ', ''));
+        return;
+      }
+      const line = Math.min(editor.selection.active.line, Math.max(0, doc.lineCount - 1));
+      const shown = await vscode.window.showTextDocument(doc, {
+        preview: true,
+        selection: new vscode.Range(line, 0, line, 0),
+      });
+      shown.revealRange(new vscode.Range(line, 0, line, 0), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    } catch (err) {
+      void vscode.window.showErrorMessage(`打开 ${ref.kind === 'branch' ? '分支' : 'Commit'} 失败：${(err as Error).message}`);
+    }
+  });
   register('codemark.update', (id, patch) =>
     updateBookmark(id as unknown as string, patch as Record<string, unknown>),
   );
@@ -776,9 +875,8 @@ export function activate(context: vscode.ExtensionContext): void {
     const editor = vscode.window.activeTextEditor;
     let label = '';
     if (editor) {
-      const rel = relPath(editor.document.uri);
       const cursor = editor.selection.active.line + 1;
-      const hit = store.bookmarks.find((b) => b.anchor.file === rel && b.anchor.line === cursor);
+      const hit = bookmarksForDocument(store, editor.document).find((b) => b.anchor.line === cursor);
       label = hit ? ` ${hit.label}` : '';
     }
     statusBar.text = `$(bookmark)${label || ` ${total}`}`;

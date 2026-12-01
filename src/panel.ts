@@ -27,6 +27,9 @@ interface PanelItem {
   scope: string[];
   source: string;
   confidence?: string;
+  refLabel?: string;
+  ref?: { kind: 'branch' | 'commit'; name: string };
+  error?: string;
 }
 
 export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -35,6 +38,8 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
   private readonly disposables: vscode.Disposable[] = [];
   private pending?: NodeJS.Timeout;
   private activeId?: string;
+  private expandId?: string;
+  private expandToken = 0;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -81,6 +86,15 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
 
   getActive(): string | undefined {
     return this.activeId;
+  }
+
+  /** CodeLens 点击：选中、固定展开并聚焦侧边栏。 */
+  focusEntry(id: string): void {
+    this.activeId = id;
+    this.expandId = id;
+    this.expandToken += 1;
+    this.postState();
+    void vscode.commands.executeCommand('codemark.notes.focus');
   }
 
   private async onMessage(msg: { type?: string; [key: string]: unknown }): Promise<void> {
@@ -156,6 +170,9 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
     if (this.activeId && !bookmarks.some((b) => b.id === this.activeId)) {
       this.activeId = undefined;
     }
+    if (this.expandId && !bookmarks.some((b) => b.id === this.expandId)) {
+      this.expandId = undefined;
+    }
     const resolutions = await this.resolver.resolveAll(bookmarks);
     const arr = arrange(bookmarks);
     const items: PanelItem[] = arr.ordered.map((b) => {
@@ -183,6 +200,13 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
         scope: b.anchor.scope ?? [],
         source: b.source,
         confidence: b.confidence,
+        refLabel: b.anchor.ref
+          ? b.anchor.ref.kind === 'branch'
+            ? `⎇ ${b.anchor.ref.name}`
+            : `@${b.anchor.ref.name.slice(0, 7)}`
+          : undefined,
+        ref: b.anchor.ref,
+        error: r.error,
       };
     });
     const stale = items.filter((i) => i.resolveStatus === 'stale' || i.resolveStatus === 'missing').length;
@@ -190,6 +214,8 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
       type: 'state',
       initialized,
       activeId: this.activeId,
+      expandId: this.expandId,
+      expandToken: this.expandToken,
       groups: [...this.store.config.groups].sort((a, b) => a.order - b.order),
       tags: [...new Set([...this.store.config.tags, ...bookmarks.flatMap((b) => b.tags)])],
       items,
@@ -264,6 +290,14 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
         </select></label>
       </div>
       <label>标签（逗号分隔）<input id="f-tags" /></label>
+      <div class="form-row">
+        <label>绑定<select id="f-ref-kind">
+          <option value="">当前工作区</option>
+          <option value="branch">分支</option>
+          <option value="commit">Commit</option>
+        </select></label>
+        <label>分支/Commit<input id="f-ref-name" placeholder="留空表示当前工作区" /></label>
+      </div>
       <label>父节点<select id="f-parent"></select></label>
       <div class="hint" id="f-anchor"></div>
     </div>

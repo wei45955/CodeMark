@@ -140,8 +140,24 @@ export function buildSkillsMd(storageDir: string): string {
 | \`anchor.before\` / \`after\` | 建议 | 上下文各 1~2 行 |
 | \`anchor.symbol\` | 否 | 所属函数/方法名 |
 | \`anchor.scope\` | 否 | 结构面包屑 |
+| \`anchor.ref\` | 否 | 绑定分支/Commit，见下 |
 | \`source\` | 是 | 固定 \`"ai"\` |
 | \`createdAt\` / \`updatedAt\` | 是 | ISO 时间 |
+
+## 绑定分支/Commit（可选）
+
+\`anchor.ref\` 不写就是当前工作区。要标记别的分支上的代码时：
+
+\`\`\`json
+"ref": { "kind": "branch", "name": "feat/workbuddy-qos-v2" }
+"ref": { "kind": "commit", "name": "898a1b1" }
+\`\`\`
+
+- \`branch\` 每次校验都会重新解析到最新 tip，不需要改 jsonl。
+- \`commit\` 必须是至少 6 位十六进制。
+- 有 \`ref\` 时，\`anchor.line\`、\`anchor.text\`、\`anchor.before/after\` 都必须按**该 ref 的文件内容**写，不是当前工作区。
+- 不要为了写书签去 checkout/switch 分支，插件只读 git 对象。
+- 文件路径仍然是相对工作区根目录。
 
 ## 示例（一行，写到 groups/data-plane.jsonl）
 
@@ -260,8 +276,10 @@ export interface ReportIssue {
   group: string;
   file: string;
   line: number;
+  ref?: string;
   status: Resolution['status'];
   resolvedLine: number;
+  error?: string;
   hint: string;
 }
 
@@ -288,8 +306,10 @@ export function buildReport(
       group: b.group,
       file: b.anchor.file,
       line: b.anchor.line,
+      ref: b.anchor.ref ? `${b.anchor.ref.kind}:${b.anchor.ref.name}` : undefined,
       status: r.status,
       resolvedLine: r.line,
+      error: r.error,
       hint:
         r.status === 'moved'
           ? `行号漂移 ${r.delta} 行，已自动跟随到 ${r.line}`
@@ -370,6 +390,7 @@ ${existing || '（空）'}
 - \`group\` 固定为 \`${groupId}\`，\`anchor.line\` 用当前磁盘真实行号。
 - \`anchor.text\` 逐字复制该行原文，强烈建议带 \`anchor.before\` / \`anchor.after\`。
 - 一个调用链写成多条，用 \`parentId\` 串起来，\`role\` 依次 entry / impl / op。
+- 如果目标代码只在某个分支/Commit 上，加 \`anchor.ref\`（branch 用名字，commit 至少 6 位十六进制），行号和原文要按该 ref 写。
 
 ## 单行格式示例
 

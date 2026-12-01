@@ -1,4 +1,4 @@
-import { Bookmark, BookmarkStatus, Config, DEFAULT_CONFIG, DEFAULT_GROUP, Group } from './types';
+import { Bookmark, BookmarkStatus, Config, DEFAULT_CONFIG, DEFAULT_GROUP, GitRef, Group } from './types';
 
 export interface ParseResult {
   bookmarks: Bookmark[];
@@ -107,6 +107,28 @@ export function parseBookmarks(content: string, source?: string): ParseResult {
       errors.push(`${where(index + 1)}缺少 label，已用文件名代替`);
     }
 
+    let ref: GitRef | undefined;
+    const rawRef = anchor.ref;
+    if (rawRef !== undefined && rawRef !== null) {
+      if (typeof rawRef !== 'object') {
+        errors.push(`${where(index + 1)}anchor.ref 不是对象`);
+        ref = { kind: 'branch', name: '' };
+      } else {
+        const source = rawRef as Record<string, unknown>;
+        const kind = source.kind === 'commit' ? 'commit' : 'branch';
+        const name = typeof source.name === 'string' ? source.name.trim() : '';
+        if (source.kind !== 'branch' && source.kind !== 'commit') {
+          errors.push(`${where(index + 1)}anchor.ref.kind 只能是 branch 或 commit`);
+        }
+        if (!name) {
+          errors.push(`${where(index + 1)}anchor.ref.name 为空`);
+        } else if (kind === 'commit' && !/^[0-9a-f]{6,40}$/i.test(name)) {
+          errors.push(`${where(index + 1)}anchor.ref 的 commit 必须是至少 6 位十六进制：${name}`);
+        }
+        ref = { kind, name };
+      }
+    }
+
     bookmarks.push({
       v: 1,
       id,
@@ -127,6 +149,7 @@ export function parseBookmarks(content: string, source?: string): ParseResult {
         after: asStringArray(anchor.after)?.map((v) => v.trim()),
         symbol: typeof anchor.symbol === 'string' ? anchor.symbol : undefined,
         scope: asStringArray(anchor.scope),
+        ref,
       },
       source: item.source === 'ai' ? 'ai' : 'human',
       confidence: item.confidence === 'low' ? 'low' : item.confidence === 'high' ? 'high' : undefined,

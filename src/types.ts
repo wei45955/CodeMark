@@ -1,6 +1,11 @@
 export type BookmarkStatus = 'todo' | 'reading' | 'done';
 export type BookmarkSource = 'human' | 'ai';
 
+export interface GitRef {
+  kind: 'branch' | 'commit';
+  name: string;
+}
+
 export interface Anchor {
   /** 工作区相对路径，统一使用 / */
   file: string;
@@ -16,6 +21,8 @@ export interface Anchor {
   symbol?: string;
   /** 结构面包屑，如 ["func handleSystemRequest", "switch systemRequest.Action", "case DescribeEventCenterEvents"] */
   scope?: string[];
+  /** 绑定到某个分支或 commit；没有则使用当前工作区文件 */
+  ref?: GitRef;
 }
 
 export interface Bookmark {
@@ -60,6 +67,8 @@ export interface Resolution {
   line: number;
   delta: number;
   score: number;
+  /** ref 读取失败、锚点未命中等明确原因 */
+  error?: string;
 }
 
 export const DEFAULT_GROUP = 'inbox';

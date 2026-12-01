@@ -55,6 +55,22 @@ class El {
   addEventListener(type, fn) {
     this.listeners[type] = fn;
   }
+  querySelector(selector) {
+    const classes = selector.startsWith('.') ? selector.slice(1).split('.').filter(Boolean) : [];
+    const walk = (node) => {
+      for (const child of node.children) {
+        if (classes.length > 0 && classes.every((name) => child.classList.contains(name))) {
+          return child;
+        }
+        const found = walk(child);
+        if (found) {
+          return found;
+        }
+      }
+      return null;
+    };
+    return walk(this);
+  }
   querySelectorAll() {
     return [];
   }
@@ -88,6 +104,8 @@ const posted = [];
 const listeners = {};
 const sandbox = {
   console,
+  setTimeout,
+  clearTimeout,
   document,
   navigator: { clipboard: { readText: async () => '' } },
   acquireVsCodeApi: () => ({ postMessage: (m) => posted.push(m) }),
@@ -107,6 +125,8 @@ const state = {
   type: 'state',
   initialized: true,
   activeId: 'a',
+  expandId: 'a',
+  expandToken: 1,
   groups: [
     { id: 'data-plane', name: '数据面', color: '#4E9A06', order: 1 },
     { id: 'troubleshooting', name: '排查常见位置', color: '#C4A000', order: 2 },
@@ -119,6 +139,7 @@ const state = {
       id: 'a',
       label: 'Action 总分发',
       summary: '入口',
+      detail: '详细说明 A',
       group: 'data-plane',
       groupName: '数据面',
       color: '#4E9A06',
@@ -139,6 +160,8 @@ const state = {
       id: 'b',
       label: '实现',
       summary: '',
+      ref: { kind: 'branch', name: 'feat/x' },
+      refLabel: '⎇ feat/x',
       group: 'data-plane',
       groupName: '数据面',
       color: '#4E9A06',
@@ -172,25 +195,59 @@ assert.ok(activeRow, '应渲染出 activeId 对应行');
 assert.ok(activeRow.classList.contains('selected'), 'activeId 对应行应高亮');
 assert.ok(activeRow.scrolledIntoView, 'activeId 变化时应滚到可见区域');
 
-document.getElementById('stats').textContent.includes('3 条');
+assert.ok(activeRow.classList.contains('expanded'), 'expandId 对应行应展开');
+const detail = activeRow.querySelector('.detail');
+assert.ok(detail && !detail.classList.contains('hidden'), '详情区应可见');
+assert.ok(detail.children.length >= 2, '详情区应包含摘要/正文');
 
-// 点击添加按钮应发消息
-document.getElementById('add').onclick();
-assert.ok(posted.some((m) => m.type === 'add'), '添加按钮应发送 add');
+const rowB = list.children.find((c) => c.dataset && c.dataset.id === 'b');
+const refBadge = rowB.querySelector('.badge.ref');
+assert.ok(refBadge && refBadge.textContent.includes('feat/x'), '应显示 ref 徽标');
 
-// 状态切换消息
-const row = list.children.find((c) => c.dataset && c.dataset.id === 'a');
-assert.ok(row, '应能找到条目行');
-row.onclick();
-assert.ok(posted.some((m) => m.type === 'reveal' && m.id === 'a'), '点击行应发送 reveal');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// 搜索过滤
-document.getElementById('search').value = 'event.go';
-document.getElementById('search').dispatch('input', { target: { value: 'event.go' } });
-assert.ok(list.children.length < 4, '搜索应过滤掉不匹配项');
-assert.ok(
-  !document.getElementById('activeHint').classList.contains('hidden'),
-  '当前选中项被筛选隐藏时应给出提示',
-);
+(async () => {
+  document.getElementById('stats').textContent.includes('3 条');
 
-console.log('webview 渲染测试通过');
+  // 详情按钮：点一次收起，再点固定展开
+  const detailBtn = activeRow.querySelector('.detail-btn');
+  assert.ok(detailBtn, '应有详情按钮');
+  detailBtn.onclick({ stopPropagation() {} });
+  assert.ok(!activeRow.classList.contains('expanded'), '点击详情按钮应能收起');
+  detailBtn.onclick({ stopPropagation() {} });
+  assert.ok(activeRow.classList.contains('expanded'), '再次点击应固定展开');
+
+  // 先收起，验证 hover 1.5s 展开、移出收起
+  detailBtn.onclick({ stopPropagation() {} });
+  assert.ok(!activeRow.classList.contains('expanded'));
+  activeRow.dispatch('mouseenter');
+  await sleep(1600);
+  assert.ok(activeRow.classList.contains('expanded'), 'hover 1.5s 应展开');
+  activeRow.dispatch('mouseleave');
+  await sleep(320);
+  assert.ok(!activeRow.classList.contains('expanded'), '鼠标移出应收起');
+
+  // 点击添加按钮应发消息
+  document.getElementById('add').onclick();
+  assert.ok(posted.some((m) => m.type === 'add'), '添加按钮应发送 add');
+
+  // 状态切换消息
+  const row = list.children.find((c) => c.dataset && c.dataset.id === 'a');
+  assert.ok(row, '应能找到条目行');
+  row.onclick();
+  assert.ok(posted.some((m) => m.type === 'reveal' && m.id === 'a'), '点击行应发送 reveal');
+
+  // 搜索过滤
+  document.getElementById('search').value = 'event.go';
+  document.getElementById('search').dispatch('input', { target: { value: 'event.go' } });
+  assert.ok(list.children.length < 4, '搜索应过滤掉不匹配项');
+  assert.ok(
+    !document.getElementById('activeHint').classList.contains('hidden'),
+    '当前选中项被筛选隐藏时应给出提示',
+  );
+
+  console.log('webview 渲染测试通过');
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
