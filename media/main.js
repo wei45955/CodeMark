@@ -7,10 +7,10 @@ let editingId = null;
 let dirtyForm = false;
 let activeEl = null;
 let lastActiveId;
-let expandedId = null;
+let expandedIds = new Set();
 let expandAll = false;
 let lastExpandToken = 0;
-let lastScrolledExpandedId = null;
+let pendingScrollId = null;
 let hoverExpandTimer = null;
 const HOVER_EXPAND_MS = 1500;
 
@@ -145,13 +145,23 @@ function scrollRowTo(row, center) {
   setTimeout(apply, 260);
 }
 
-function applyExpanded(forceScroll) {
+function renderedIds() {
+  const ids = [];
+  for (const row of $('list').children) {
+    if (row.dataset && row.dataset.id) {
+      ids.push(row.dataset.id);
+    }
+  }
+  return ids;
+}
+
+function applyExpanded(scrollId) {
   const list = $('list');
   for (const row of list.children) {
     if (!row.dataset || !row.dataset.id) {
       continue;
     }
-    const open = expandAll || row.dataset.id === expandedId;
+    const open = expandAll || expandedIds.has(row.dataset.id);
     row.classList.toggle('expanded', open);
     const detail = row.querySelector ? row.querySelector('.detail') : null;
     if (detail) {
@@ -160,59 +170,57 @@ function applyExpanded(forceScroll) {
   }
   const toggle = $('toggleAll');
   if (toggle) {
-    const anyOpen = expandAll || Boolean(expandedId);
+    const anyOpen = expandAll || expandedIds.size > 0;
     toggle.textContent = anyOpen ? '⌃' : '⌄';
     toggle.title = anyOpen ? '收起全部详情' : '展开全部详情';
   }
-  if (expandedId && (forceScroll || expandedId !== lastScrolledExpandedId)) {
-    const row = rowOf(expandedId);
+  if (scrollId) {
+    const row = rowOf(scrollId);
     if (row) {
       scrollRowTo(row, true);
-      lastScrolledExpandedId = expandedId;
     }
-  }
-  if (!expandedId) {
-    lastScrolledExpandedId = null;
   }
 }
 
 function isOpen(id) {
-  return expandAll || expandedId === id;
+  return expandAll || expandedIds.has(id);
 }
 
 function expandItem(id) {
-  expandAll = false;
-  expandedId = id;
-  lastScrolledExpandedId = null;
-  applyExpanded(true);
+  if (expandAll) {
+    applyExpanded(id);
+    return;
+  }
+  expandedIds.add(id);
+  applyExpanded(id);
 }
 
 function toggleItem(id) {
   if (expandAll) {
+    // 全部展开时点某一条：其余保持展开，只收起被点的这一条
     expandAll = false;
-    expandedId = null;
-    lastScrolledExpandedId = null;
-    applyExpanded(true);
+    expandedIds = new Set(renderedIds());
+    expandedIds.delete(id);
+    applyExpanded();
     return;
   }
-  if (expandedId === id) {
-    expandedId = null;
+  if (expandedIds.has(id)) {
+    expandedIds.delete(id);
+    applyExpanded();
   } else {
-    expandedId = id;
+    expandedIds.add(id);
+    applyExpanded(id);
   }
-  lastScrolledExpandedId = null;
-  applyExpanded(true);
 }
 
 function toggleAll() {
-  if (expandAll || expandedId) {
+  if (expandAll || expandedIds.size > 0) {
     expandAll = false;
-    expandedId = null;
+    expandedIds.clear();
   } else {
     expandAll = true;
-    expandedId = null;
+    expandedIds.clear();
   }
-  lastScrolledExpandedId = null;
   applyExpanded();
 }
 
@@ -226,7 +234,7 @@ function clearHoverTimers() {
 function attachHover(row, item) {
   row.addEventListener('mouseenter', () => {
     clearHoverTimers();
-    if (expandAll || expandedId === item.id) {
+    if (expandAll || expandedIds.has(item.id)) {
       return;
     }
     hoverExpandTimer = setTimeout(() => {
@@ -274,16 +282,7 @@ function openContextMenu(x, y, item) {
     add('标记在读', () => post({ type: 'status', id: item.id, status: 'reading' }));
   }
   sep();
-  add(isOpen(item.id) ? '收起详情' : '展开详情', () => {
-    if (expandAll) {
-      expandAll = false;
-      expandedId = null;
-      lastScrolledExpandedId = null;
-      applyExpanded(true);
-      return;
-    }
-    toggleItem(item.id);
-  });
+  add(isOpen(item.id) ? '收起详情' : '展开详情', () => toggleItem(item.id));
   add('编辑', () => openEdit(item));
   sep();
   add('删除', () => post({ type: 'delete', id: item.id }));
@@ -322,8 +321,10 @@ function render() {
   const items = uiState.items.filter(matches);
   const depths = displayDepths(items);
 
-  if (expandedId && !uiState.items.some((item) => item.id === expandedId)) {
-    expandedId = null;
+  for (const id of [...expandedIds]) {
+    if (!uiState.items.some((item) => item.id === id)) {
+      expandedIds.delete(id);
+    }
   }
 
   const activeItem = uiState.items.find((item) => item.id === uiState.activeId);
@@ -407,7 +408,7 @@ function renderItem(item, depth) {
   if (item.id === uiState.activeId) {
     row.classList.add('selected');
   }
-  if (item.id === expandedId) {
+  if (isOpen(item.id)) {
     row.classList.add('expanded');
   }
   row.dataset.id = item.id;
@@ -737,9 +738,10 @@ window.addEventListener('message', (event) => {
   }
   if (message.expandToken && message.expandToken !== lastExpandToken) {
     lastExpandToken = message.expandToken;
-    expandedId = message.expandId || null;
-    expandAll = false;
-    lastScrolledExpandedId = null;
+    if (message.expandId) {
+      expandedIds.add(message.expandId);
+      pendingScrollId = message.expandId;
+    }
     const target = (message.items || []).find((item) => item.id === message.expandId);
     if (target && collapsed[target.group]) {
       collapsed[target.group] = false;

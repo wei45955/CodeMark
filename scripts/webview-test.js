@@ -245,6 +245,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   await sleep(320);
   assert.ok(activeRow.classList.contains('expanded'), '鼠标移开后不应收起');
 
+  // 多条独立展开：点开 b 不影响已经展开的 a
+  rowB.onclick();
+  assert.ok(activeRow.classList.contains('expanded'), '展开 b 不应收起 a');
+  assert.ok(rowB.classList.contains('expanded'), 'b 应展开');
+  rowB.onclick();
+  assert.ok(!rowB.classList.contains('expanded'), '再次点击 b 应只收起 b');
+  assert.ok(activeRow.classList.contains('expanded'), '收起 b 不应影响 a');
+
   // 点击条目：已展开则收起且不跳转；再点展开并跳转（不抢焦点）
   const revealsBefore = posted.filter((m) => m.type === 'reveal').length;
   activeRow.onclick();
