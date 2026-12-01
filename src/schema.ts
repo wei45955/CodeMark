@@ -57,9 +57,10 @@ function asGroupId(value: unknown): string {
  * 容错解析 JSONL：坏行只记错误，不影响其余条目。
  * AI 写入的字段允许缺省，这里统一补齐。
  */
-export function parseBookmarks(content: string): ParseResult {
+export function parseBookmarks(content: string, source?: string): ParseResult {
   const bookmarks: Bookmark[] = [];
   const errors: string[] = [];
+  const where = (n: number): string => `${source ? `${source} ` : ''}第 ${n} 行`;
   const seen = new Set<string>();
   const lines = content.split(/\r?\n/);
 
@@ -72,11 +73,11 @@ export function parseBookmarks(content: string): ParseResult {
     try {
       parsed = JSON.parse(line);
     } catch (err) {
-      errors.push(`第 ${index + 1} 行不是合法 JSON：${(err as Error).message}`);
+      errors.push(`${where(index + 1)}不是合法 JSON：${(err as Error).message}`);
       return;
     }
     if (!parsed || typeof parsed !== 'object') {
-      errors.push(`第 ${index + 1} 行不是对象`);
+      errors.push(`${where(index + 1)}不是对象`);
       return;
     }
     const item = parsed as Record<string, unknown>;
@@ -84,11 +85,11 @@ export function parseBookmarks(content: string): ParseResult {
     const file = typeof anchor.file === 'string' ? normalizePath(anchor.file) : '';
     const lineNo = typeof anchor.line === 'number' ? anchor.line : Number(anchor.line);
     if (!file) {
-      errors.push(`第 ${index + 1} 行缺少 anchor.file`);
+      errors.push(`${where(index + 1)}缺少 anchor.file`);
       return;
     }
     if (!Number.isFinite(lineNo) || lineNo < 1) {
-      errors.push(`第 ${index + 1} 行缺少合法的 anchor.line`);
+      errors.push(`${where(index + 1)}缺少合法的 anchor.line`);
       return;
     }
     let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : '';
@@ -96,14 +97,14 @@ export function parseBookmarks(content: string): ParseResult {
       id = nextId(typeof item.label === 'string' ? item.label : 'bm', seen);
     }
     if (seen.has(id)) {
-      errors.push(`第 ${index + 1} 行 id 重复：${id}，已跳过`);
+      errors.push(`${where(index + 1)}id 重复：${id}，已跳过`);
       return;
     }
     seen.add(id);
 
     const label = typeof item.label === 'string' && item.label.trim() ? item.label.trim() : '';
     if (!label) {
-      errors.push(`第 ${index + 1} 行缺少 label，已用文件名代替`);
+      errors.push(`${where(index + 1)}缺少 label，已用文件名代替`);
     }
 
     bookmarks.push({

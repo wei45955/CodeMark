@@ -291,8 +291,9 @@ async function run() {
   api.activate(context);
   await new Promise((r) => setTimeout(r, 120));
 
-  const readBookmarks = () => {
-    const p = path.join(storage, 'bookmarks.jsonl');
+  const groupsDir = path.join(storage, 'groups');
+  const readGroup = (name) => {
+    const p = path.join(groupsDir, name);
     if (!fs.existsSync(p)) return [];
     return fs
       .readFileSync(p, 'utf8')
@@ -300,6 +301,9 @@ async function run() {
       .filter(Boolean)
       .map((line) => JSON.parse(line));
   };
+  const groupFiles = () =>
+    fs.existsSync(groupsDir) ? fs.readdirSync(groupsDir).filter((f) => f.endsWith('.jsonl')) : [];
+  const readBookmarks = () => groupFiles().flatMap(readGroup);
 
   console.log('activate');
   assert.equal(readBookmarks().length, 0, '激活时不应自动建笔记');
@@ -309,6 +313,8 @@ async function run() {
   let items = readBookmarks();
   assert.ok(fs.existsSync(path.join(storage, 'skills.md')), 'skills.md 未生成');
   assert.ok(fs.existsSync(path.join(storage, 'config.json')), 'config.json 未生成');
+  assert.ok(fs.existsSync(path.join(groupsDir, 'inbox.jsonl')), '应写入 groups/inbox.jsonl');
+  assert.equal(groupFiles().length, 1, '只应有一个分组文件');
   assert.equal(items.length, 1);
   assert.equal(items[0].anchor.text, 'h.handleDescribeEventCenterEvents(c)');
   assert.equal(items[0].anchor.line, 6);
@@ -316,7 +322,7 @@ async function run() {
   assert.ok(items[0].anchor.before.length >= 1);
   assert.deepEqual(items[0].anchor.scope.slice(-1), ['case "DescribeEventCenterEvents"']);
 
-  console.log('update');
+  console.log('update moves group file');
   await commandHandlers.get('codemark.update')(items[0].id, {
     label: '入口开关',
     tags: ['入口', '云API'],
@@ -328,6 +334,9 @@ async function run() {
   assert.equal(items[0].label, '入口开关');
   assert.equal(items[0].group, 'data-plane');
   assert.deepEqual(items[0].tags, ['入口', '云API']);
+  assert.ok(fs.existsSync(path.join(groupsDir, 'data-plane.jsonl')), '应写入 groups/data-plane.jsonl');
+  assert.ok(!fs.existsSync(path.join(groupsDir, 'inbox.jsonl')), '原分组文件应被清掉');
+  assert.equal(readGroup('data-plane.jsonl').length, 1);
 
   console.log('delete -> trash');
   await commandHandlers.get('codemark.delete')(items[0].id);
@@ -341,6 +350,7 @@ async function run() {
   items = readBookmarks();
   assert.equal(items.length, 1);
   assert.equal(items[0].label, '入口开关');
+  assert.ok(fs.existsSync(path.join(groupsDir, 'data-plane.jsonl')), '撤销应把分组文件写回来');
 
   console.log('redo removes again');
   await commandHandlers.get('codemark.redo')();
@@ -363,6 +373,9 @@ async function run() {
   items = readBookmarks();
   assert.equal(items.length, 2);
   assert.ok(items.some((b) => b.id === 'bm-ai-1'));
+  assert.ok(fs.existsSync(path.join(groupsDir, 'troubleshooting.jsonl')), '导入应按分组写入文件');
+  assert.equal(readGroup('troubleshooting.jsonl')[0].group, 'troubleshooting');
+  assert.equal(readGroup('data-plane.jsonl').length, 1, '其它分组不应被改');
 
   console.log('validate writes report');
   await commandHandlers.get('codemark.validate')();
@@ -372,9 +385,20 @@ async function run() {
 
   console.log('export outline');
   await commandHandlers.get('codemark.exportOutline')();
-  const outline = fs.readFileSync(path.join(storage, 'outline.md'), 'utf8');
-  assert.ok(outline.includes('入口开关'));
-  assert.ok(outline.includes('AI 写入的一条'));
+  const outlineIndex = fs.readFileSync(path.join(storage, 'outline.md'), 'utf8');
+  assert.ok(outlineIndex.includes('数据面'), '索引应列出分组');
+  assert.ok(outlineIndex.includes('outline/data-plane.md'), '索引应链接到分组 outline');
+  const dataOutline = fs.readFileSync(path.join(storage, 'outline', 'data-plane.md'), 'utf8');
+  const tsOutline = fs.readFileSync(path.join(storage, 'outline', 'troubleshooting.md'), 'utf8');
+  assert.ok(dataOutline.includes('入口开关'));
+  assert.ok(tsOutline.includes('AI 写入的一条'));
+  assert.ok(!dataOutline.includes('AI 写入的一条'), '分组 outline 不应混入其它分组');
+
+  console.log('skills marker');
+  const skillsContent = fs.readFileSync(path.join(storage, 'skills.md'), 'utf8');
+  assert.ok(skillsContent.startsWith('<!-- codemark-skills:'), 'skills.md 应带内容指纹');
+  assert.ok(skillsContent.includes('groups/<group-id>.jsonl'));
+  assert.ok(skillsContent.includes('不要读其它分组'));
 
   console.log('anchor drift heals');
   const shifted = source.replace('package handlers', 'package handlers\n\n// 新增两行\n// 再来一行');
@@ -402,6 +426,26 @@ async function run() {
   assert.equal(lensProvider.provideCodeLenses(lensDoc).length, 0, 'labelStyle=off 时不应有 CodeLens');
   delete configValues.labelStyle;
   lensProvider.dispose();
+
+  console.log('legacy migration');
+  const legacyEntry = JSON.stringify({
+    v: 1,
+    id: 'bm-legacy',
+    group: 'legacy-x',
+    label: '旧版单文件里的一条',
+    anchor: { file: 'api.go', line: 9, text: 'h.handleOther(c)' },
+    source: 'human',
+  });
+  fs.writeFileSync(path.join(storage, 'bookmarks.jsonl'), `${legacyEntry}\n`);
+  await commandHandlers.get('codemark.validate')();
+  assert.ok(fs.existsSync(path.join(groupsDir, 'legacy-x.jsonl')), '旧文件应拆分到 groups/');
+  assert.ok(!fs.existsSync(path.join(storage, 'bookmarks.jsonl')), '旧文件应被移走');
+  assert.equal(readBookmarks().length, 3);
+  const historyFiles = fs.readdirSync(path.join(storage, 'history'));
+  assert.ok(
+    historyFiles.some((f) => f.startsWith('legacy-bookmarks-')),
+    '旧文件应在 history 留底',
+  );
 
   if (errors.length > 0) {
     console.error('命令报错：', errors);

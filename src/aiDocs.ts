@@ -1,10 +1,61 @@
+import { createHash } from 'crypto';
 import { arrange } from './arrange';
-import { Bookmark, Config, DEFAULT_GROUP, Resolution } from './types';
+import { Bookmark, Config, Resolution } from './types';
 
 function formatTime(iso: string): string {
   const d = new Date(iso);
   const pad = (n: number): string => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function hashText(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 12);
+}
+
+/** groups/<id>.jsonl，非 ASCII 的 group id 用短横线替代。 */
+export function groupFileName(groupId: string): string {
+  const safe = groupId.replace(/[^A-Za-z0-9._-]/g, '-').replace(/^-+|-+$/g, '');
+  return `${safe || 'group'}.jsonl`;
+}
+
+export function groupOutlineFileName(groupId: string): string {
+  return groupFileName(groupId).replace(/\.jsonl$/, '.md');
+}
+
+const SKILLS_MARKER = /^<!--\s*codemark-skills:([0-9a-f]{6,64})\s*-->$/;
+
+/**
+ * skills.md 顶部埋内容指纹：内容变了指纹就变，插件据此判断旧契约是否需要更新。
+ * 不维护版本号，只比较内容。
+ */
+export function withSkillsMarker(body: string): string {
+  return `<!-- codemark-skills:${hashText(body)} -->\n${body}`;
+}
+
+export function skillsMarker(content: string): { marker?: string; bodyHash: string } {
+  const firstLine = content.split('\n', 1)[0].trim();
+  const match = firstLine.match(SKILLS_MARKER);
+  const body = match ? content.slice(content.indexOf('\n') + 1) : content;
+  return { marker: match?.[1], bodyHash: hashText(body) };
+}
+
+export type SkillsState = 'current' | 'outdated' | 'edited';
+
+/**
+ * current  = 已是最新
+ * outdated = 旧版生成、没人改过，可以安全覆盖
+ * edited   = 有人手动改过，覆盖前要确认
+ */
+export function skillsState(content: string, expected: string): SkillsState {
+  const now = skillsMarker(expected);
+  const old = skillsMarker(content);
+  if (old.marker && old.marker === now.marker) {
+    return 'current';
+  }
+  if (old.marker && old.marker === old.bodyHash) {
+    return 'outdated';
+  }
+  return 'edited';
 }
 
 const SAMPLE = {
@@ -34,22 +85,31 @@ const SAMPLE = {
 
 export function buildSkillsMd(storageDir: string): string {
   const example = JSON.stringify(SAMPLE);
-  return `# CodeMark 写入契约（给 AI 看）
+  const body = `# CodeMark 写入契约（给 AI 看）
 
-这个目录是 CodeMark 的笔记库。你在帮我读代码时，把梳理结果写进 \`${storageDir}/bookmarks.jsonl\`。
+这个目录**按分组拆成多个文件**。你只处理目标分组的那一个文件，不要全量读取，避免信息过载。
 
 ## 文件
 
 | 路径 | 用途 |
 |---|---|
-| \`${storageDir}/bookmarks.jsonl\` | 唯一真相源，一行一个书签，只允许**追加** |
-| \`${storageDir}/config.json\` | 分组与标签词表，**不要改**；需要新分组时告诉我 |
-| \`${storageDir}/outline.md\` | 现有笔记的树状摘要，动手前先读，避免重复 |
-| \`${storageDir}/.report.json\` | 扩展校验锚点后的结果，可用来修正行号 |
+| \`${storageDir}/groups/<group-id>.jsonl\` | 某个分组的书签，只追加这一个文件 |
+| \`${storageDir}/groups/\` 下的其它文件 | 别的分组，**不要读、不要改** |
+| \`${storageDir}/config.json\` | 分组与标签词表；读它选 group id，**不要改** |
+| \`${storageDir}/outline/<group-id>.md\` | 目标分组的树状摘要，动手前只读这一个 |
+| \`${storageDir}/outline.md\` | 所有分组的索引，一般不需要看 |
+| \`${storageDir}/.report.json\` | 锚点校验结果，可用来修正行号 |
+
+## 工作流程
+
+1. 读 \`config.json\`，从 \`groups[].id\` 里选一个目标分组。
+2. 只读 \`groups/<group-id>.jsonl\` 和 \`outline/<group-id>.md\`，**不要读其它分组**。
+3. 把新条目**追加**到 \`groups/<group-id>.jsonl\` 末尾。
+4. 每条的 \`group\` 必须与文件名里的 group id 完全一致。
 
 ## 硬性规则
 
-1. **只追加**：在文件末尾加行，不修改、不删除、不重排已有内容。
+1. **只追加目标分组文件**：不修改、不删除、不重排已有行，不碰其它分组文件。
 2. 一行一个 JSON 对象，UTF-8，不要换行、不要注释、不要尾逗号。
 3. \`anchor.file\` 是**相对工作区根目录**的路径，用 \`/\` 分隔。
 4. \`anchor.line\` 是 **1-based**，必须和你实际读到的行号一致。
@@ -65,7 +125,7 @@ export function buildSkillsMd(storageDir: string): string {
 |---|---|---|
 | \`v\` | 是 | 固定 \`1\` |
 | \`id\` | 是 | 稳定唯一 id |
-| \`group\` | 是 | 分组 id，取 \`config.json\` 里 \`groups[].id\`，不要自己造 |
+| \`group\` | 是 | 与文件名一致的 group id |
 | \`tags\` | 否 | 字符串数组，优先复用已有词 |
 | \`label\` | 是 | 一句话标题，≤ 40 字 |
 | \`summary\` | 建议 | 一两句话说明这条为什么重要 |
@@ -83,16 +143,11 @@ export function buildSkillsMd(storageDir: string): string {
 | \`source\` | 是 | 固定 \`"ai"\` |
 | \`createdAt\` / \`updatedAt\` | 是 | ISO 时间 |
 
-## 示例（一行）
+## 示例（一行，写到 groups/data-plane.jsonl）
 
 \`\`\`json
 ${example}
 \`\`\`
-
-## 分组与标签
-
-- 分组以 \`config.json\` 的 \`groups\` 为准，只用已有的 \`id\`；需要新分组时告诉我，不要自己加。
-- 标签优先复用 \`config.json\` 的 \`tags\` 和 \`outline.md\` 里出现过的词。
 
 ## 梳理链路时的写法
 
@@ -108,57 +163,101 @@ ${example}
 
 1. 每条 \`anchor.line\` 再对一遍当前文件行号。
 2. \`anchor.text\` 用编辑器里的原文，不要用你的转述。
-3. 追加后不要动文件其它部分。
-4. 告诉我"已写入 N 条"，我会运行 CodeMark: 校验锚点。
+3. \`group\` 和文件名一致，且只动了这一个文件。
+4. 告诉我"已写入 N 条到 <group-id>"，我会运行 CodeMark: 校验锚点。
 `;
+  return withSkillsMarker(body);
 }
 
-export function buildOutlineMd(bookmarks: Bookmark[], config: Config, generatedAt: string): string {
-  const arr = arrange(bookmarks);
+function groupTree(bookmarks: Bookmark[], groupId: string): string[] {
+  const arr = arrange(bookmarks.filter((b) => b.group === groupId));
+  const lines: string[] = [];
+  for (const b of arr.ordered) {
+    const depth = arr.depthOf.get(b.id) ?? 0;
+    const indent = '  '.repeat(depth);
+    const mark = b.status === 'done' ? 'x' : ' ';
+    const tags = b.tags.length > 0 ? ` \`${b.tags.join('` `')}\`` : '';
+    lines.push(`${indent}- [${mark}] **${b.label}** — \`${b.anchor.file}:${b.anchor.line}\`${tags}`);
+    if (b.summary) {
+      lines.push(`${indent}  - ${b.summary}`);
+    }
+  }
+  return lines;
+}
+
+export function buildOutlineIndex(bookmarks: Bookmark[], config: Config, generatedAt: string): string {
+  const groups = [...config.groups].sort((a, b) => a.order - b.order);
   const lines: string[] = [
     '# CodeMark · 阅读地图',
     '',
     `> 生成于 ${formatTime(generatedAt)}，由 CodeMark 自动维护；手改会被覆盖。`,
-    `> 共 ${bookmarks.length} 条书签。`,
+    `> 共 ${bookmarks.length} 条书签。细节见各分组的 outline。`,
     '',
+    '| 分组 | 条目 | 文件 |',
+    '|---|---|---|',
   ];
-  const groups = [...config.groups].sort((a, b) => a.order - b.order);
   for (const group of groups) {
-    const inGroup = arr.ordered.filter((b) => b.group === group.id);
-    if (inGroup.length === 0) {
-      continue;
-    }
-    lines.push(`## ${group.name} (${group.id})`, '');
-    for (const b of inGroup) {
-      const depth = arr.depthOf.get(b.id) ?? 0;
-      const indent = '  '.repeat(depth);
-      const mark = b.status === 'done' ? 'x' : ' ';
-      const tags = b.tags.length > 0 ? ` \`${b.tags.join('` `')}\`` : '';
-      lines.push(`${indent}- [${mark}] **${b.label}** — \`${b.anchor.file}:${arrLine(b)}\`${tags}`);
-      if (b.summary) {
-        lines.push(`${indent}  - ${b.summary}`);
-      }
-    }
-    lines.push('');
+    const count = bookmarks.filter((b) => b.group === group.id).length;
+    const file = groupOutlineFileName(group.id);
+    const link = count > 0 ? `[outline/${file}](outline/${file})` : '—';
+    lines.push(`| ${group.name} | ${count} | ${link} |`);
   }
-  const orphans = arr.ordered.filter((b) => !groups.some((g) => g.id === b.group));
-  if (orphans.length > 0) {
-    lines.push('## 未登记分组', '');
-    for (const b of orphans) {
-      lines.push(`- **${b.label}** — \`${b.anchor.file}:${arrLine(b)}\`（group: ${b.group}）`);
-    }
-    lines.push('');
+  const unknown = bookmarks.filter((b) => !groups.some((g) => g.id === b.group));
+  for (const id of [...new Set(unknown.map((b) => b.group))]) {
+    const file = groupOutlineFileName(id);
+    lines.push(`| ${id}（未登记） | ${unknown.filter((b) => b.group === id).length} | [outline/${file}](outline/${file}) |`);
   }
+  lines.push('');
   return lines.join('\n');
 }
 
-function arrLine(b: Bookmark): number {
-  return b.anchor.line;
+export function buildGroupOutline(
+  bookmarks: Bookmark[],
+  config: Config,
+  groupId: string,
+  generatedAt: string,
+): string {
+  const group = config.groups.find((g) => g.id === groupId);
+  const lines: string[] = [
+    `# ${group?.name ?? groupId} (${groupId})`,
+    '',
+    `> 生成于 ${formatTime(generatedAt)}；只包含 ${groupId} 分组。`,
+    '',
+  ];
+  const tree = groupTree(bookmarks, groupId);
+  if (tree.length === 0) {
+    lines.push('（空）');
+  } else {
+    lines.push(...tree);
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+/** 返回 outline 目录下的文件名 -> 内容。 */
+export function buildGroupOutlines(
+  bookmarks: Bookmark[],
+  config: Config,
+  generatedAt: string,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  const ids = new Set<string>(config.groups.map((g) => g.id));
+  for (const b of bookmarks) {
+    ids.add(b.group);
+  }
+  for (const id of ids) {
+    if (!bookmarks.some((b) => b.group === id)) {
+      continue;
+    }
+    out.set(groupOutlineFileName(id), buildGroupOutline(bookmarks, config, id, generatedAt));
+  }
+  return out;
 }
 
 export interface ReportIssue {
   id: string;
   label: string;
+  group: string;
   file: string;
   line: number;
   status: Resolution['status'];
@@ -186,6 +285,7 @@ export function buildReport(
     issues.push({
       id: b.id,
       label: b.label,
+      group: b.group,
       file: b.anchor.file,
       line: b.anchor.line,
       status: r.status,
@@ -217,8 +317,13 @@ export function buildAiPrompt(
   task: string,
 ): string {
   const group = config.groups.find((g) => g.id === groupId);
+  const file = groupFileName(groupId);
+  const outline = groupOutlineFileName(groupId);
   const inGroup = bookmarks.filter((b) => b.group === groupId);
-  const existing = inGroup.slice(0, 30).map((b) => `- ${b.anchor.file}:${b.anchor.line} ${b.label}`).join('\n');
+  const existing = inGroup
+    .slice(0, 30)
+    .map((b) => `- ${b.anchor.file}:${b.anchor.line} ${b.label}`)
+    .join('\n');
   const example = JSON.stringify({
     v: 1,
     id: 'bm-example',
@@ -248,14 +353,12 @@ export function buildAiPrompt(
 
 ${task}
 
-## 写入位置
+## 只碰这一个分组
 
-\`${storageDir}/bookmarks.jsonl\`（追加到文件末尾）
-动手前先读 \`${storageDir}/skills.md\` 和 \`${storageDir}/outline.md\`。
-
-## 分组
-
-group = \`${groupId}\`（${group?.name ?? groupId}）
+- 分组：\`${groupId}\`（${group?.name ?? groupId}）
+- 写入：\`${storageDir}/groups/${file}\`
+- 只读：\`${storageDir}/groups/${file}\` 和 \`${storageDir}/outline/${outline}\`
+- **不要读其它分组的文件**，避免信息过载。
 
 ## 已有条目（不要重复）
 
@@ -264,8 +367,8 @@ ${existing || '（空）'}
 ## 输出要求
 
 - 只输出 JSONL 行，一行一个对象；不要解释，不要包 markdown 代码块。
-- \`anchor.line\` 用当前磁盘上的真实行号，\`anchor.text\` 逐字复制该行原文。
-- 强烈建议带 \`anchor.before\` / \`anchor.after\`（各 1~2 行原文）。
+- \`group\` 固定为 \`${groupId}\`，\`anchor.line\` 用当前磁盘真实行号。
+- \`anchor.text\` 逐字复制该行原文，强烈建议带 \`anchor.before\` / \`anchor.after\`。
 - 一个调用链写成多条，用 \`parentId\` 串起来，\`role\` 依次 entry / impl / op。
 
 ## 单行格式示例

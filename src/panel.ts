@@ -242,7 +242,7 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
       <button id="validate" class="link" title="重新解析所有锚点并生成 .report.json">校验</button>
       <button id="undo" class="link" title="撤销上一次修改">撤销</button>
       <button id="redo" class="link" title="重做">重做</button>
-      <button id="export" class="link" title="导出 outline.md">导出</button>
+      <button id="export" class="link" title="导出分组索引与分组明细">导出</button>
       <button id="importOpen" class="link" title="从剪贴板或粘贴导入 AI 写入的 JSONL">导入</button>
     </div>
   </div>

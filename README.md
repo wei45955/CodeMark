@@ -35,28 +35,41 @@ code --remote ssh-remote+<host> --install-extension codemark-0.1.0.vsix
 
 ```
 .vscode/.codemark/
-├── bookmarks.jsonl   一行一个书签，唯一真相源
-├── config.json       分组、标签词表
-├── skills.md         给 AI 的写入契约
-├── outline.md        生成物：树状目录
-├── .report.json      生成物：锚点校验结果
-├── trash.jsonl       回收站
-└── history/          改动快照（撤销/重做）
+├── groups/
+│   ├── data-plane.jsonl      一个分组一个文件
+│   ├── troubleshooting.jsonl
+│   └── inbox.jsonl
+├── config.json               分组、标签词表
+├── skills.md                 给 AI 的写入契约（顶部有内容指纹）
+├── outline/
+│   ├── data-plane.md         每个分组一份树状目录
+│   └── troubleshooting.md
+├── outline.md                生成物：分组索引（每次改动自动刷新）
+├── .report.json              生成物：锚点校验结果
+├── trash.jsonl               回收站
+└── history/                  改动快照（撤销/重做）
 ```
 
-`bookmarks.jsonl` 一行示例：
+`groups/<group>.jsonl` 一行一个书签。**一个分组一个文件**，AI 改哪个分组就只读/写哪个文件，不会被其它分组的上下文淹没；插件在内存里合并成一张树。
+
+`groups/data-plane.jsonl` 一行示例：
 
 ```json
 {"v":1,"id":"bm-event-entry","group":"data-plane","tags":["入口"],"label":"Action 总分发","summary":"所有云 API action 的入口","status":"todo","role":"entry","parentId":null,"order":1,"anchor":{"file":"sandhub/internal/api/handlers/api.go","line":1009,"text":"case \"DescribeEventCenterEvents\":","before":["// 根据Action分发请求","switch systemRequest.Action {"],"after":["h.handleDescribeEventCenterEvents(c)"],"symbol":"handleSystemRequest","scope":["func handleSystemRequest","switch systemRequest.Action","case DescribeEventCenterEvents"]},"source":"human","createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z"}
 ```
 
+旧版单文件 `bookmarks.jsonl` 会在启动时自动拆到 `groups/`，原文件移到 `history/` 留底。
+
 ## AI 协作（不需要 MCP）
 
-1. 面板取一次 **CodeMark: 复制 AI 提示词**，或在对话里让它先读 `.vscode/.codemark/skills.md`。
-2. AI 追加写 `bookmarks.jsonl`，扩展 300ms 内热加载。
-3. 运行 **CodeMark: 校验锚点**，未命中的会写进 `.report.json`；让 AI 读这个文件自纠即可。
+1. 面板取一次 **CodeMark: 复制 AI 提示词**，或让它先读 `.vscode/.codemark/skills.md`。
+2. `skills.md` 要求 AI **只读目标分组的两个文件**：`groups/<group>.jsonl` 和 `outline/<group>.md`，不要看别的分组。
+3. AI 追加写目标分组文件，扩展 300ms 内热加载、合并到面板。
+4. 运行 **CodeMark: 校验锚点**，未命中的写进 `.report.json`，让 AI 读这个文件自纠。
 
 AI 只负责它擅长的字段：相对路径、行号、**该行原文**、上下文。指纹和偏移由扩展算，避免 AI 算错还静默。
+
+`skills.md` 顶部埋了内容指纹：插件升级后启动时会自动比对。旧契约没人改过就静默更新；你手动改过则会先询问，并备份成 `skills.md.bak`。
 
 ## 命令
 
@@ -67,7 +80,7 @@ AI 只负责它擅长的字段：相对路径、行号、**该行原文**、上�
 | CodeMark: 追踪调用链 | 沿定义/实现逐跳建树 |
 | CodeMark: 校准锚点 | 解析所有书签，生成 `.report.json`，自动跟随漂移 |
 | CodeMark: 把最近的书签重新锚定到当前行 | 内容改得太多时手动重挂 |
-| CodeMark: 导出 outline.md | 生成人类可读的树状目录 |
+| CodeMark: 导出 outline | 生成分组索引 + 每个分组一份树状目录 |
 | CodeMark: 复制 AI 提示词 | 带 schema + 已有条目的完整 prompt |
 | CodeMark: 从剪贴板导入 | 粘贴 AI 输出的 JSONL / JSON 数组 |
 | CodeMark: 撤销 / 重做 | 基于 history 快照 |

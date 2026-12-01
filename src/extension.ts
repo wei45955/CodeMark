@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { arrange, rootOf } from './arrange';
-import { buildAiPrompt, buildOutlineMd, buildReport } from './aiDocs';
+import { buildAiPrompt, buildReport } from './aiDocs';
 import { Decorator } from './decorations';
 import { LensProvider } from './lenses';
 import { PanelProvider } from './panel';
@@ -81,32 +81,39 @@ export function activate(context: vscode.ExtensionContext): void {
   statusBar.command = 'codemark.open';
   context.subscriptions.push(statusBar);
 
-  const watcher = folder
-    ? vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(folder, `${storageRel}/bookmarks.jsonl`),
-      )
-    : undefined;
-  if (watcher) {
-    context.subscriptions.push(watcher);
-    let timer: NodeJS.Timeout | undefined;
-    const reload = (): void => {
-      if (timer) {
-        clearTimeout(timer);
+  let timer: NodeJS.Timeout | undefined;
+  const scheduleReload = (): void => {
+    if (timer) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      if (store.isWriting()) {
+        return;
       }
-      timer = setTimeout(() => {
-        if (store.isWriting()) {
-          return;
-        }
-        void store.reload().then(() => {
-          resolver.invalidate();
-          decorator.refreshAll();
-          void panel.postState();
-        });
-      }, 300);
-    };
-    watcher.onDidChange(reload);
-    watcher.onDidCreate(reload);
-    watcher.onDidDelete(reload);
+      void store.reload().then(() => {
+        resolver.invalidate();
+        decorator.refreshAll();
+        lens.refresh();
+        void panel.postState();
+      });
+    }, 300);
+  };
+  if (folder) {
+    const watchers = [
+      vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(folder, `${storageRel}/groups/*.jsonl`),
+      ),
+      // 旧版单文件，保留监听以便迁移后仍能感知手写改动
+      vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(folder, `${storageRel}/bookmarks.jsonl`),
+      ),
+    ];
+    for (const watcher of watchers) {
+      context.subscriptions.push(watcher);
+      watcher.onDidChange(scheduleReload);
+      watcher.onDidCreate(scheduleReload);
+      watcher.onDidDelete(scheduleReload);
+    }
   }
 
   const ensure = async (): Promise<Store> => {
@@ -700,8 +707,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   register('codemark.exportOutline', async () => {
     const s = await ensure();
-    const content = buildOutlineMd(s.bookmarks, s.config, nowIso());
-    await vscode.workspace.fs.writeFile(s.outlineUri, Buffer.from(content, 'utf8'));
+    await s.writeOutlines();
     const doc = await vscode.workspace.openTextDocument(s.outlineUri);
     await vscode.window.showTextDocument(doc, { preview: true });
   });
@@ -795,10 +801,41 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
+  /**
+   * skills.md 是"文件和 AI 的契约"，插件升级后内容可能变。
+   * 顶部有内容指纹：没被改过就静默升级，被改过则问一句。
+   */
+  const checkSkills = async (): Promise<void> => {
+    if (!(await store.isInitialized())) {
+      return;
+    }
+    const status = await store.skillsStatus();
+    if (status === 'missing') {
+      await store.updateSkills(false);
+      return;
+    }
+    if (status === 'outdated') {
+      await store.updateSkills(false);
+      void vscode.window.setStatusBarMessage('CodeMark: skills.md 已更新到当前版本', 5000);
+      return;
+    }
+    if (status === 'edited') {
+      const pick = await vscode.window.showInformationMessage(
+        'CodeMark 的 skills.md 有新版本，但检测到你手动改过。',
+        '更新并备份',
+        '保留我的',
+      );
+      if (pick === '更新并备份') {
+        await store.updateSkills(true);
+      }
+    }
+  };
+
   void store.reload().then(() => {
     updateStatusBar();
     decorator.refreshAll();
     void panel.postState();
+    void checkSkills();
   });
 
   // 首次使用时给出一次性提示，避免空面板让人不知道怎么开始。

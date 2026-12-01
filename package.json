@@ -76,7 +76,7 @@
       },
       {
         "command": "codemark.exportOutline",
-        "title": "导出 outline.md",
+        "title": "导出 outline（索引 + 分组明细）",
         "category": "CodeMark"
       },
       {

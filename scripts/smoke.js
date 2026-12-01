@@ -4,7 +4,16 @@ const { parseBookmarks, serializeBookmarks, parseConfig } = require('../out/sche
 const { resolveAnchor, similarity } = require('../out/anchors');
 const { arrange } = require('../out/arrange');
 const { pushEntry, undoIndex, redoIndex, emptyIndex } = require('../out/history');
-const { buildSkillsMd, buildOutlineMd, buildReport, buildAiPrompt } = require('../out/aiDocs');
+const {
+  buildSkillsMd,
+  buildOutlineIndex,
+  buildGroupOutline,
+  buildReport,
+  buildAiPrompt,
+  groupFileName,
+  hashText,
+  skillsState,
+} = require('../out/aiDocs');
 
 function test(name, fn) {
   try {
@@ -219,19 +228,41 @@ const bookmarks = parseBookmarks(
     .join('\n'),
 ).bookmarks;
 
-test('skills.md 含关键约束', () => {
+test('skills.md 含关键约束与指纹', () => {
   const skill = buildSkillsMd('.vscode/.codemark');
+  assert.ok(skill.startsWith('<!-- codemark-skills:'), '缺少内容指纹');
   assert.ok(skill.includes('只追加'));
   assert.ok(skill.includes('anchor.text'));
   assert.ok(skill.includes('parentId'));
+  assert.ok(skill.includes('不要读其它分组'));
+  assert.ok(skill.includes('groups/<group-id>.jsonl'));
 });
 
-test('outline 反映树结构', () => {
+test('skills 指纹能区分 current / outdated / edited', () => {
+  const current = buildSkillsMd('.vscode/.codemark');
+  assert.equal(skillsState(current, current), 'current');
+
+  const oldBody = '# 旧版契约\n';
+  const old = `<!-- codemark-skills:${hashText(oldBody)} -->\n${oldBody}`;
+  assert.equal(skillsState(old, current), 'outdated');
+
+  assert.equal(skillsState('# 我手改过\n', current), 'edited');
+});
+
+test('分组文件名安全化', () => {
+  assert.equal(groupFileName('data-plane'), 'data-plane.jsonl');
+  assert.equal(groupFileName('数据面'), 'group.jsonl');
+});
+
+test('outline 索引按分组拆开', () => {
   const cfg = parseConfig('{"groups":[{"id":"data-plane","name":"数据面","color":"#4E9A06","order":1}],"tags":[]}');
-  const md = buildOutlineMd(bookmarks, cfg, new Date().toISOString());
-  assert.ok(md.includes('数据面'));
-  assert.ok(md.includes('入口'));
-  assert.ok(md.includes('  - [ ] **实现**'), md);
+  const iso = new Date().toISOString();
+  const index = buildOutlineIndex(bookmarks, cfg, iso);
+  assert.ok(index.includes('数据面'));
+  assert.ok(index.includes('outline/data-plane.md'));
+  const group = buildGroupOutline(bookmarks, cfg, 'data-plane', iso);
+  assert.ok(group.includes('入口'));
+  assert.ok(group.includes('  - [ ] **实现**'), group);
 });
 
 test('report 只列问题项', () => {
@@ -243,14 +274,17 @@ test('report 只列问题项', () => {
   assert.equal(payload.summary.total, 2);
   assert.equal(payload.issues.length, 1);
   assert.equal(payload.issues[0].id, 'bm-2');
+  assert.equal(payload.issues[0].group, 'data-plane');
 });
 
-test('prompt 带分组与已有条目', () => {
+test('prompt 只指向目标分组文件', () => {
   const cfg = parseConfig('{"groups":[{"id":"data-plane","name":"数据面","color":"#4E9A06","order":1}],"tags":[]}');
   const prompt = buildAiPrompt(bookmarks, cfg, 'data-plane', '.vscode/.codemark', '梳理事件中心链路');
   assert.ok(prompt.includes('梳理事件中心链路'));
   assert.ok(prompt.includes('data-plane'));
   assert.ok(prompt.includes('api.go:6'));
+  assert.ok(prompt.includes('groups/data-plane.jsonl'));
+  assert.ok(prompt.includes('不要读其它分组'));
 });
 
 console.log(process.exitCode ? '\n有失败用例' : '\n全部通过');
