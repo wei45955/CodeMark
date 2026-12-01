@@ -1,0 +1,196 @@
+/* eslint-disable no-console */
+/** 用极简 DOM 跑 media/main.js，验证状态渲染、过滤和消息发送不抛异常。 */
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+class El {
+  constructor(tag = 'div') {
+    this.tagName = tag;
+    this.children = [];
+    this.style = {};
+    this.dataset = {};
+    this.listeners = {};
+    this._text = '';
+    this.title = '';
+    this.value = '';
+    const classes = new Set();
+    Object.defineProperty(this, 'className', {
+      get: () => [...classes].join(' '),
+      set: (value) => {
+        classes.clear();
+        String(value || '')
+          .split(/\s+/)
+          .filter(Boolean)
+          .forEach((name) => classes.add(name));
+      },
+    });
+    this.classList = {
+      add: (...names) => names.forEach((n) => classes.add(n)),
+      remove: (...names) => names.forEach((n) => classes.delete(n)),
+      toggle: (name, force) => {
+        const on = force === undefined ? !classes.has(name) : force;
+        if (on) classes.add(name);
+        else classes.delete(name);
+        return on;
+      },
+      contains: (name) => classes.has(name),
+    };
+  }
+  set textContent(value) {
+    this._text = value === undefined || value === null ? '' : String(value);
+    this.children = [];
+  }
+  get textContent() {
+    return this._text;
+  }
+  append(...nodes) {
+    this.children.push(...nodes);
+  }
+  appendChild(node) {
+    this.children.push(node);
+    return node;
+  }
+  addEventListener(type, fn) {
+    this.listeners[type] = fn;
+  }
+  querySelectorAll() {
+    return [];
+  }
+  closest() {
+    return null;
+  }
+  setAttribute() {}
+  focus() {}
+  select() {}
+  scrollIntoView() {
+    this.scrolledIntoView = true;
+  }
+  dispatch(type, event = {}) {
+    if (this.listeners[type]) this.listeners[type]({ target: this, ...event });
+  }
+}
+
+const ids = new Map();
+const document = {
+  getElementById(id) {
+    if (!ids.has(id)) ids.set(id, new El());
+    return ids.get(id);
+  },
+  createElement(tag) {
+    return new El(tag);
+  },
+  addEventListener() {},
+};
+
+const posted = [];
+const listeners = {};
+const sandbox = {
+  console,
+  document,
+  navigator: { clipboard: { readText: async () => '' } },
+  acquireVsCodeApi: () => ({ postMessage: (m) => posted.push(m) }),
+  window: {
+    addEventListener(type, fn) {
+      listeners[type] = fn;
+    },
+  },
+};
+vm.createContext(sandbox);
+const code = fs.readFileSync(path.join(__dirname, '..', 'media', 'main.js'), 'utf8');
+vm.runInContext(code, sandbox);
+
+assert.deepEqual(posted[0], { type: 'ready' }, '加载后应发送 ready');
+
+const state = {
+  type: 'state',
+  initialized: true,
+  activeId: 'a',
+  groups: [
+    { id: 'data-plane', name: '数据面', color: '#4E9A06', order: 1 },
+    { id: 'troubleshooting', name: '排查常见位置', color: '#C4A000', order: 2 },
+  ],
+  tags: ['入口', '实现'],
+  errors: [],
+  stats: { total: 3, done: 1, stale: 0 },
+  items: [
+    {
+      id: 'a',
+      label: 'Action 总分发',
+      summary: '入口',
+      group: 'data-plane',
+      groupName: '数据面',
+      color: '#4E9A06',
+      tags: ['入口'],
+      status: 'reading',
+      parentId: null,
+      depth: 0,
+      file: 'sandhub/internal/api/handlers/api.go',
+      line: 1009,
+      resolvedLine: 1009,
+      resolveStatus: 'exact',
+      resolveText: '精确',
+      delta: 0,
+      scope: ['func handleSystemRequest', 'switch systemRequest.Action'],
+      source: 'human',
+    },
+    {
+      id: 'b',
+      label: '实现',
+      summary: '',
+      group: 'data-plane',
+      groupName: '数据面',
+      color: '#4E9A06',
+      tags: ['实现'],
+      status: 'done',
+      parentId: 'a',
+      depth: 1,
+      file: 'sandhub/internal/api/handlers/event.go',
+      line: 20,
+      resolvedLine: 24,
+      resolveStatus: 'moved',
+      resolveText: '已漂移',
+      delta: 4,
+      scope: [],
+      source: 'ai',
+      confidence: 'low',
+    },
+  ],
+};
+
+listeners.message({ data: state });
+
+const list = document.getElementById('list');
+assert.ok(list.children.length >= 3, `列表应有分组头和条目，实际 ${list.children.length}`);
+
+const empty = document.getElementById('empty');
+assert.ok(empty.classList.contains('hidden'), '有条目时应隐藏空状态');
+
+const activeRow = list.children.find((c) => c.dataset && c.dataset.id === 'a');
+assert.ok(activeRow, '应渲染出 activeId 对应行');
+assert.ok(activeRow.classList.contains('selected'), 'activeId 对应行应高亮');
+assert.ok(activeRow.scrolledIntoView, 'activeId 变化时应滚到可见区域');
+
+document.getElementById('stats').textContent.includes('3 条');
+
+// 点击添加按钮应发消息
+document.getElementById('add').onclick();
+assert.ok(posted.some((m) => m.type === 'add'), '添加按钮应发送 add');
+
+// 状态切换消息
+const row = list.children.find((c) => c.dataset && c.dataset.id === 'a');
+assert.ok(row, '应能找到条目行');
+row.onclick();
+assert.ok(posted.some((m) => m.type === 'reveal' && m.id === 'a'), '点击行应发送 reveal');
+
+// 搜索过滤
+document.getElementById('search').value = 'event.go';
+document.getElementById('search').dispatch('input', { target: { value: 'event.go' } });
+assert.ok(list.children.length < 4, '搜索应过滤掉不匹配项');
+assert.ok(
+  !document.getElementById('activeHint').classList.contains('hidden'),
+  '当前选中项被筛选隐藏时应给出提示',
+);
+
+console.log('webview 渲染测试通过');

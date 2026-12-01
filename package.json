@@ -1,0 +1,232 @@
+{
+  "name": "codemark",
+  "displayName": "CodeMark",
+  "description": "读代码用的结构化书签：链路、分组标签、锚点自愈，AI 可直接写入。",
+  "version": "0.1.0",
+  "publisher": "local-tools",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "codemark",
+    "bookmark",
+    "code reading",
+    "notes",
+    "书签",
+    "笔记"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "workspaceContains:.vscode/.codemark/bookmarks.jsonl"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codemark",
+          "title": "CodeMark",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "codemark": [
+        {
+          "id": "codemark.notes",
+          "name": "阅读笔记",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "codemark.add",
+        "title": "添加书签",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.addChild",
+        "title": "添加为子节点",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.trace",
+        "title": "追踪调用链",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.open",
+        "title": "打开阅读笔记",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.validate",
+        "title": "校验锚点",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.reanchor",
+        "title": "把最近的书签重新锚定到当前行",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.exportOutline",
+        "title": "导出 outline.md",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.copyPrompt",
+        "title": "复制 AI 提示词",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.import",
+        "title": "从剪贴板导入",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.init",
+        "title": "初始化工作区",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.undo",
+        "title": "撤销上一次修改",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.redo",
+        "title": "重做",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.restoreTrash",
+        "title": "恢复已删除的书签",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.nextChain",
+        "title": "跳到链路下一步",
+        "category": "CodeMark"
+      },
+      {
+        "command": "codemark.prevChain",
+        "title": "跳到链路上一步",
+        "category": "CodeMark"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "codemark.add",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "codemark.nextChain",
+        "key": "ctrl+alt+]",
+        "mac": "cmd+alt+]",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "codemark.prevChain",
+        "key": "ctrl+alt+[",
+        "mac": "cmd+alt+[",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "codemark.open",
+        "key": "ctrl+alt+'",
+        "mac": "cmd+alt+'"
+      },
+      {
+        "command": "codemark.undo",
+        "key": "ctrl+alt+z",
+        "mac": "cmd+alt+z"
+      },
+      {
+        "command": "codemark.redo",
+        "key": "ctrl+alt+shift+z",
+        "mac": "cmd+alt+shift+z"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "codemark.add",
+          "group": "codemark@1"
+        },
+        {
+          "command": "codemark.trace",
+          "group": "codemark@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "codemark.validate",
+          "when": "view == codemark.notes",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "CodeMark",
+      "properties": {
+        "codemark.storageDir": {
+          "type": "string",
+          "default": ".vscode/.codemark",
+          "description": "笔记目录，相对工作区根目录。"
+        },
+        "codemark.labelStyle": {
+          "type": "string",
+          "enum": [
+            "above",
+            "inline",
+            "both",
+            "off"
+          ],
+          "enumDescriptions": [
+            "在书签行上方额外占一行显示标题（推荐，需要编辑器开启 codeLens）",
+            "在行尾显示灰色标题",
+            "上方和行尾都显示",
+            "只保留面板，不在代码里显示"
+          ],
+          "default": "above",
+          "description": "书签标题在代码里的展示方式。"
+        },
+        "codemark.historyLimit": {
+          "type": "number",
+          "default": 50,
+          "minimum": 5,
+          "description": "保留多少个历史版本用于撤销。"
+        },
+        "codemark.traceDepth": {
+          "type": "number",
+          "default": 6,
+          "minimum": 1,
+          "description": "追踪调用链时最多跳几层。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "smoke": "npm run compile && node scripts/smoke.js",
+    "test": "npm run compile && node scripts/smoke.js && node scripts/integration.js && node scripts/webview-test.js",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/vscode": "1.85.0",
+    "@vscode/vsce": "^4.1.0",
+    "typescript": "^5.9.3"
+  },
+  "packageManager": "pnpm@10.12.1+sha512.f0dda8580f0ee9481c5c79a1d927b9164f2c478e90992ad268bbb2465a736984391d6333d2c327913578b2804af33474ca554ba29c04a8b13060a717675ae3ac"
+}
