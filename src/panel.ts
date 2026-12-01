@@ -283,7 +283,6 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
     <span class="checkout-desc">点开分支书签会切到对应分支</span>
   </label>
   <div id="banner" class="banner hidden"></div>
-  <div id="activeHint" class="banner hidden"></div>
   <div id="list" class="list"></div>
   <div id="empty" class="empty hidden"></div>
   <div class="footer">

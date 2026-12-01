@@ -69,15 +69,6 @@ function matches(item) {
   return true;
 }
 
-function resetFilters() {
-  filter = { text: '', group: '', status: '' };
-  $('search').value = '';
-  $('groupFilter').value = '';
-  for (const chip of $('statusFilter').querySelectorAll('button')) {
-    chip.classList.toggle('active', !chip.dataset.status);
-  }
-}
-
 function displayDepths(items) {
   const byId = new Map(items.map((i) => [i.id, i]));
   const depths = new Map();
@@ -278,7 +269,6 @@ function render() {
 
   if (!uiState.initialized) {
     empty.classList.remove('hidden');
-    $('activeHint').classList.add('hidden');
     empty.textContent = '';
     empty.append(
       el('div', null, '这个工作区还没有 CodeMark 笔记。'),
@@ -298,23 +288,6 @@ function render() {
     if (!uiState.items.some((item) => item.id === id)) {
       expandedIds.delete(id);
     }
-  }
-
-  const activeItem = uiState.items.find((item) => item.id === uiState.activeId);
-  const activeVisible = items.some((item) => item.id === uiState.activeId);
-  const hint = $('activeHint');
-  hint.textContent = '';
-  if (activeItem && !activeVisible) {
-    hint.classList.remove('hidden');
-    hint.append(el('span', null, `当前选中「${activeItem.label}」被筛选隐藏 `));
-    const show = el('button', 'link', '显示');
-    show.onclick = () => {
-      resetFilters();
-      render();
-    };
-    hint.append(show);
-  } else {
-    hint.classList.add('hidden');
   }
 
   if (items.length === 0) {

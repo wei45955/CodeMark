@@ -290,10 +290,6 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   document.getElementById('search').value = 'event.go';
   document.getElementById('search').dispatch('input', { target: { value: 'event.go' } });
   assert.ok(list.children.length < 4, '搜索应过滤掉不匹配项');
-  assert.ok(
-    !document.getElementById('activeHint').classList.contains('hidden'),
-    '当前选中项被筛选隐藏时应给出提示',
-  );
 
   console.log('webview 渲染测试通过');
 })().catch((err) => {
