@@ -1,3 +1,4 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { arrange, rootOf } from './arrange';
 import { buildAiPrompt, buildReport } from './aiDocs';
@@ -57,6 +58,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const git = new GitRefReader(root);
   let resolver = new Resolver(root, git);
   const refDocs = new RefDocumentProvider(git);
+  let checkoutMode = false;
+  const checkoutOriginals = new Map<string, string>();
+  let checkoutBusy = false;
   context.subscriptions.push(
     git,
     refDocs,
@@ -66,9 +70,9 @@ export function activate(context: vscode.ExtensionContext): void {
     void store.reload();
   }
 
-  const decorator = new Decorator(store, store.root);
+  const decorator = new Decorator(store, store.root, git);
   const panel = new PanelProvider(context, store, resolver);
-  const lens = new LensProvider(store);
+  const lens = new LensProvider(store, git);
   context.subscriptions.push(store, decorator, panel, lens);
   context.subscriptions.push(
     vscode.languages.registerCodeLensProvider({ scheme: '*' }, lens),
@@ -203,6 +207,19 @@ export function activate(context: vscode.ExtensionContext): void {
     await reveal(bookmark.id);
   };
 
+  const repoHasDirtyDocs = (repo: string): boolean =>
+    vscode.workspace.textDocuments.some((doc) => {
+      if (!doc.isDirty || doc.isUntitled || doc.uri.scheme === 'codemark-ref') {
+        return false;
+      }
+      const file = fileOfUri(doc.uri);
+      if (!file) {
+        return false;
+      }
+      const abs = path.join(store.root.fsPath, file);
+      return abs === repo || abs.startsWith(repo + path.sep);
+    });
+
   const reveal = async (id: string, preserveFocus = false): Promise<void> => {
     const bookmark = store.bookmarks.find((b) => b.id === id);
     if (!bookmark) {
@@ -210,6 +227,65 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     panel.setActive(id);
     const resolution = await resolver.resolve(bookmark);
+
+    const branchRef = bookmark.anchor.ref?.kind === 'branch' ? bookmark.anchor.ref : undefined;
+    const current = branchRef ? await git.currentBranch(bookmark.anchor.file) : undefined;
+    const onCurrent = Boolean(
+      branchRef && current && (branchRef.name === current || branchRef.name.endsWith(`/${current}`)),
+    );
+
+    // 当前分支已经是它，或开着检出模式：都打开真实文件，LSP/跳转都可用
+    if (branchRef && (onCurrent || checkoutMode)) {
+      if (resolution.status === 'missing') {
+        void vscode.window.showWarningMessage(
+          `该分支下找不到文件或锚点：${bookmark.anchor.file}:${bookmark.anchor.line}`,
+        );
+        return;
+      }
+      if (!onCurrent) {
+        const repo = await git.repoRootFor(bookmark.anchor.file);
+        if (!repo) {
+          void vscode.window.showWarningMessage(`不在 git 仓库内：${bookmark.anchor.file}`);
+          return;
+        }
+        if (repoHasDirtyDocs(repo)) {
+          void vscode.window.showWarningMessage('该仓库有未保存的文件，先保存再切换分支。');
+          return;
+        }
+        const checked = await git.checkout(bookmark.anchor.file, branchRef.name);
+        if (!checked.ok) {
+          void vscode.window.showWarningMessage(`检出分支失败：${checked.error}`);
+          return;
+        }
+        if (checked.previous && checked.previous !== checked.branch && !checkoutOriginals.has(repo)) {
+          checkoutOriginals.set(repo, checked.previous);
+        }
+      }
+      resolver.invalidate();
+      resolver.refreshRefs();
+      lens.refresh();
+      decorator.refreshAll();
+      void panel.postState();
+      const realUri = vscode.Uri.joinPath(store.root, bookmark.anchor.file);
+      try {
+        const doc = await vscode.workspace.openTextDocument(realUri);
+        const line = Math.min(resolution.line - 1, Math.max(0, doc.lineCount - 1));
+        const editor = await vscode.window.showTextDocument(doc, {
+          preview: true,
+          preserveFocus,
+          selection: new vscode.Range(line, 0, line, 0),
+        });
+        editor.revealRange(
+          new vscode.Range(line, 0, line, 0),
+          vscode.TextEditorRevealType.InCenterIfOutsideViewport,
+        );
+        void decorator.refresh(editor);
+      } catch {
+        void vscode.window.showWarningMessage(`打不开 ${bookmark.anchor.file}。`);
+      }
+      return;
+    }
+
     const uri = bookmark.anchor.ref
       ? refDocUri(bookmark.anchor.file, bookmark.anchor.ref)
       : vscode.Uri.joinPath(store.root, bookmark.anchor.file);
@@ -228,20 +304,82 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  const setCheckoutMode = async (next: boolean): Promise<void> => {
+    if (checkoutBusy) {
+      return;
+    }
+    checkoutBusy = true;
+    try {
+      if (next) {
+        checkoutMode = true;
+        panel.setCheckoutMode(true);
+        void vscode.window.setStatusBarMessage(
+          'CodeMark: 检出模式已开启；点开分支书签会切换仓库分支',
+          5000,
+        );
+        return;
+      }
+
+      checkoutMode = false;
+      panel.setCheckoutMode(false);
+      const changed: { repo: string; branch: string; current?: string }[] = [];
+      for (const [repo, branch] of checkoutOriginals) {
+        const current = await git.currentBranchOfRepo(repo);
+        if (current !== branch) {
+          changed.push({ repo, branch, current });
+        }
+      }
+      if (changed.length === 0) {
+        checkoutOriginals.clear();
+        return;
+      }
+
+      const detail = changed
+        .map((c) => `${path.basename(c.repo)}: ${c.current ?? 'detached HEAD'} → ${c.branch}`)
+        .join('\n');
+      const pick = await vscode.window.showWarningMessage(
+        `CodeMark 切换过 ${changed.length} 个仓库的分支，要恢复到勾选前的状态吗？`,
+        { modal: true, detail },
+        '恢复原分支',
+        '保留当前分支',
+      );
+      if (pick === '恢复原分支') {
+        const failures: string[] = [];
+        for (const c of changed) {
+          const restored = await git.checkoutRepo(c.repo, c.branch);
+          if (!restored.ok) {
+            failures.push(`${path.basename(c.repo)}: ${restored.error}`);
+          }
+        }
+        resolver.invalidate();
+        resolver.refreshRefs();
+        lens.refresh();
+        decorator.refreshAll();
+        void panel.postState();
+        if (failures.length > 0) {
+          void vscode.window.showErrorMessage(`恢复分支失败：${failures.join('；')}`);
+        }
+      }
+      checkoutOriginals.clear();
+    } finally {
+      checkoutBusy = false;
+    }
+  };
+
   /** 光标落到某条书签所在行时，面板自动切到那一条。 */
   let activeTimer: NodeJS.Timeout | undefined;
   const syncActiveFromCursor = (): void => {
     if (activeTimer) {
       clearTimeout(activeTimer);
     }
-    activeTimer = setTimeout(() => {
+    activeTimer = setTimeout(async () => {
       activeTimer = undefined;
       const editor = vscode.window.activeTextEditor;
       if (!editor) {
         return;
       }
       const line = editor.selection.active.line + 1;
-      const inFile = bookmarksForDocument(store, editor.document);
+      const inFile = await bookmarksForDocument(store, editor.document, git);
       if (inFile.length === 0) {
         return;
       }
@@ -558,7 +696,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const arr = arrange(store.bookmarks);
     const cursor = editor.selection.active.line + 1;
-    const inFile = bookmarksForDocument(store, editor.document)
+    const inFile = (await bookmarksForDocument(store, editor.document, git))
       .map((b) => ({ b, line: b.anchor.line }))
       .sort((a, b) => a.line - b.line);
     if (inFile.length === 0) {
@@ -758,6 +896,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void vscode.window.showErrorMessage(`打开 ${ref.kind === 'branch' ? '分支' : 'Commit'} 失败：${(err as Error).message}`);
     }
   });
+  register('codemark.setCheckoutMode', (value) => setCheckoutMode(Boolean(value)));
   register('codemark.fetchRefs', async (groupId) => {
     const s = await ensure();
     const scope = typeof groupId === 'string' && groupId ? groupId : undefined;
@@ -902,7 +1041,7 @@ export function activate(context: vscode.ExtensionContext): void {
   register('codemark.nextChain', () => nextInChain(1));
   register('codemark.prevChain', () => nextInChain(-1));
 
-  const updateStatusBar = (): void => {
+  const updateStatusBar = async (): Promise<void> => {
     const total = store.bookmarks.length;
     if (total === 0) {
       statusBar.hide();
@@ -912,7 +1051,9 @@ export function activate(context: vscode.ExtensionContext): void {
     let label = '';
     if (editor) {
       const cursor = editor.selection.active.line + 1;
-      const hit = bookmarksForDocument(store, editor.document).find((b) => b.anchor.line === cursor);
+      const hit = (await bookmarksForDocument(store, editor.document, git)).find(
+        (b) => b.anchor.line === cursor,
+      );
       label = hit ? ` ${hit.label}` : '';
     }
     statusBar.text = `$(bookmark)${label || ` ${total}`}`;
@@ -922,15 +1063,15 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     store.onDidChange(() => {
-      updateStatusBar();
+      void updateStatusBar();
       lens.refresh();
     }),
     vscode.window.onDidChangeActiveTextEditor(() => {
-      updateStatusBar();
+      void updateStatusBar();
       syncActiveFromCursor();
     }),
     vscode.window.onDidChangeTextEditorSelection(() => {
-      updateStatusBar();
+      void updateStatusBar();
       syncActiveFromCursor();
     }),
   );
@@ -966,7 +1107,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   void store.reload().then(() => {
-    updateStatusBar();
+    void updateStatusBar();
     decorator.refreshAll();
     void panel.postState();
     void checkSkills();

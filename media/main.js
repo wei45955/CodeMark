@@ -652,6 +652,9 @@ function bind() {
   $('fetchRefs').addEventListener('click', () =>
     post({ type: 'fetchRefs', groupId: filter.group || undefined }),
   );
+  $('checkoutMode').addEventListener('change', (e) =>
+    post({ type: 'checkoutMode', value: e.target.checked }),
+  );
   document.addEventListener('click', closeContextMenu);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -732,6 +735,14 @@ window.addEventListener('message', (event) => {
     return;
   }
   uiState = message;
+  const checkoutBox = $('checkoutMode');
+  if (checkoutBox) {
+    checkoutBox.checked = Boolean(message.checkoutMode);
+  }
+  const checkoutBar = $('checkoutBar');
+  if (checkoutBar) {
+    checkoutBar.classList.toggle('active', Boolean(message.checkoutMode));
+  }
   if (message.activeId && message.activeId !== lastActiveId) {
     const active = (message.items || []).find((item) => item.id === message.activeId);
     if (active && collapsed[active.group]) {

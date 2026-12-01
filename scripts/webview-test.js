@@ -127,6 +127,7 @@ const state = {
   activeId: 'a',
   expandId: 'a',
   expandToken: 1,
+  checkoutMode: true,
   groups: [
     { id: 'data-plane', name: '数据面', color: '#4E9A06', order: 1 },
     { id: 'troubleshooting', name: '排查常见位置', color: '#C4A000', order: 2 },
@@ -191,6 +192,16 @@ const empty = document.getElementById('empty');
 assert.ok(empty.classList.contains('hidden'), '有条目时应隐藏空状态');
 
 const activeRow = list.children.find((c) => c.dataset && c.dataset.id === 'a');
+assert.ok(document.getElementById('checkoutMode').checked, '检出模式应回显');
+assert.ok(
+  document.getElementById('checkoutBar').classList.contains('active'),
+  '检出模式开启时应有醒目样式',
+);
+document.getElementById('checkoutMode').dispatch('change', { target: { checked: false } });
+assert.ok(
+  posted.some((m) => m.type === 'checkoutMode' && m.value === false),
+  '取消检出模式应发送消息',
+);
 assert.ok(activeRow, '应渲染出 activeId 对应行');
 assert.ok(activeRow.classList.contains('selected'), 'activeId 对应行应高亮');
 assert.ok(activeRow.scrolledIntoView, 'activeId 变化时应滚到可见区域');

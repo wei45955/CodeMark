@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { resolveAnchor } from './anchors';
 import { bookmarksForDocument } from './docMatch';
+import { GitRefReader } from './gitRefs';
 import { groupOf } from './schema';
 import { Store } from './store';
 import { Bookmark } from './types';
@@ -26,7 +27,7 @@ export class Decorator implements vscode.Disposable {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private hoverDecoration?: vscode.TextEditorDecorationType;
 
-  constructor(private readonly store: Store, private readonly root: vscode.Uri) {
+  constructor(private readonly store: Store, private readonly root: vscode.Uri, private readonly git: GitRefReader) {
     this.disposables.push(
       vscode.window.onDidChangeActiveTextEditor(() => this.refreshAll()),
       vscode.window.onDidChangeVisibleTextEditors(() => this.refreshAll()),
@@ -123,14 +124,14 @@ export class Decorator implements vscode.Disposable {
 
   refreshAll(): void {
     for (const editor of vscode.window.visibleTextEditors) {
-      this.refresh(editor);
+      void this.refresh(editor);
     }
   }
 
   private refreshFor(document: vscode.TextDocument): void {
     for (const editor of vscode.window.visibleTextEditors) {
       if (editor.document === document) {
-        this.refresh(editor);
+        void this.refresh(editor);
       }
     }
   }
@@ -147,13 +148,13 @@ export class Decorator implements vscode.Disposable {
     }
   }
 
-  refresh(editor: vscode.TextEditor): void {
+  async refresh(editor: vscode.TextEditor): Promise<void> {
     const style = this.style();
     if (style === 'off') {
       this.clear(editor);
       return;
     }
-    const bookmarks = bookmarksForDocument(this.store, editor.document);
+    const bookmarks = await bookmarksForDocument(this.store, editor.document, this.git);
     if (bookmarks.length === 0) {
       this.clear(editor);
       return;

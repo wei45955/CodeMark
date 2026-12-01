@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { resolveAnchor } from './anchors';
 import { bookmarksForDocument } from './docMatch';
+import { GitRefReader } from './gitRefs';
 import { groupOf } from './schema';
 import { Store } from './store';
 import { displayWidth, groupDot, truncateDisplay } from './text';
@@ -14,7 +15,7 @@ export class LensProvider implements vscode.CodeLensProvider, vscode.Disposable 
   readonly onDidChangeCodeLenses = this.emitter.event;
   private timer?: NodeJS.Timeout;
 
-  constructor(private readonly store: Store) {}
+  constructor(private readonly store: Store, private readonly git: GitRefReader) {}
 
   dispose(): void {
     if (this.timer) {
@@ -56,7 +57,7 @@ export class LensProvider implements vscode.CodeLensProvider, vscode.Disposable 
     return `${prefix}${separator}${summary}${refMark}`;
   }
 
-  provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
+  async provideCodeLenses(document: vscode.TextDocument): Promise<vscode.CodeLens[]> {
     if (!this.enabled()) {
       return [];
     }
@@ -67,7 +68,7 @@ export class LensProvider implements vscode.CodeLensProvider, vscode.Disposable 
     ) {
       return [];
     }
-    const bookmarks = bookmarksForDocument(this.store, document);
+    const bookmarks = await bookmarksForDocument(this.store, document, this.git);
     if (bookmarks.length === 0) {
       return [];
     }

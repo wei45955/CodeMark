@@ -627,3 +627,45 @@ body {
   color: var(--vscode-charts-yellow, #cca700);
   border-color: currentColor;
 }
+
+.checkout-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 6px 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  border-radius: 5px;
+  background: var(--vscode-input-background, rgba(128, 128, 128, 0.06));
+  cursor: pointer;
+  user-select: none;
+}
+
+.checkout-bar:hover {
+  border-color: var(--vscode-focusBorder, #3794ff);
+}
+
+.checkout-bar.active {
+  border-color: var(--vscode-focusBorder, #3794ff);
+  background: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, 0.14));
+}
+
+.checkout-bar input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--vscode-focusBorder, #3794ff);
+}
+
+.checkout-title {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.checkout-desc {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.checkout-bar.active .checkout-desc {
+  color: var(--vscode-foreground);
+}

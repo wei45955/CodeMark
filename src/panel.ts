@@ -40,6 +40,7 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
   private activeId?: string;
   private expandId?: string;
   private expandToken = 0;
+  private checkoutMode = false;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -86,6 +87,11 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
 
   getActive(): string | undefined {
     return this.activeId;
+  }
+
+  setCheckoutMode(value: boolean): void {
+    this.checkoutMode = value;
+    this.postState();
   }
 
   /** CodeLens 点击：选中、固定展开并聚焦侧边栏。 */
@@ -136,6 +142,9 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
         break;
       case 'fetchRefs':
         await vscode.commands.executeCommand('codemark.fetchRefs', (msg.groupId as string) || undefined);
+        break;
+      case 'checkoutMode':
+        await vscode.commands.executeCommand('codemark.setCheckoutMode', Boolean(msg.value));
         break;
       case 'undo':
         await vscode.commands.executeCommand('codemark.undo');
@@ -223,6 +232,7 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
       activeId: this.activeId,
       expandId: this.expandId,
       expandToken: this.expandToken,
+      checkoutMode: this.checkoutMode,
       groups: [...this.store.config.groups].sort((a, b) => a.order - b.order),
       tags: [...new Set([...this.store.config.tags, ...bookmarks.flatMap((b) => b.tags)])],
       items,
@@ -267,6 +277,11 @@ export class PanelProvider implements vscode.WebviewViewProvider, vscode.Disposa
       </div>
     </div>
   </div>
+  <label id="checkoutBar" class="checkout-bar" title="勾选后，点开分支书签会 checkout 到对应分支。取消勾选可选择恢复。">
+    <input type="checkbox" id="checkoutMode" />
+    <span class="checkout-title">检出模式</span>
+    <span class="checkout-desc">点开分支书签会切到对应分支</span>
+  </label>
   <div id="banner" class="banner hidden"></div>
   <div id="activeHint" class="banner hidden"></div>
   <div id="list" class="list"></div>

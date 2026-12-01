@@ -426,9 +426,12 @@ async function run() {
   console.log('code lens');
   const { LensProvider } = require('../out/lenses');
   const cfg = JSON.parse(fs.readFileSync(path.join(storage, 'config.json'), 'utf8'));
-  const lensProvider = new LensProvider({ bookmarks: readBookmarks(), config: cfg });
+  const lensProvider = new LensProvider(
+    { bookmarks: readBookmarks(), config: cfg },
+    { currentBranch: async () => 'master' },
+  );
   const lensDoc = makeDocument(fs.readFileSync(path.join(workspaceDir, 'api.go'), 'utf8'), path.join(workspaceDir, 'api.go'));
-  const lenses = lensProvider.provideCodeLenses(lensDoc);
+  const lenses = await lensProvider.provideCodeLenses(lensDoc);
   assert.equal(lenses.length, 2, `期望 2 条 CodeLens，实际 ${lenses.length}`);
   assert.equal(lenses[0].command.command, 'codemark.focusEntry');
   assert.ok(lenses.some((l) => l.command.title.includes('数据面')), '标题应带分组名');
@@ -439,7 +442,7 @@ async function run() {
   );
   assert.equal(lenses[0].range.start.line, 8);
   configValues.labelStyle = 'off';
-  assert.equal(lensProvider.provideCodeLenses(lensDoc).length, 0, 'labelStyle=off 时不应有 CodeLens');
+  assert.equal((await lensProvider.provideCodeLenses(lensDoc)).length, 0, 'labelStyle=off 时不应有 CodeLens');
   delete configValues.labelStyle;
   lensProvider.dispose();
 
@@ -703,6 +706,31 @@ async function run() {
   assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'master', '拉取不能切换分支');
   assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', '拉取不能改动工作区');
   errors.length = 0; // 分叉分支的告警是预期内的
+
+  console.log('检出模式：checkout / 保留 / 恢复');
+  await commandHandlers.get('codemark.setCheckoutMode')(true);
+  await commandHandlers.get('codemark.reveal')(target.id);
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'feat/ref-b', '应检出书签绑定的分支');
+  assert.ok(git('branch', '--list', 'feat/ref-b').includes('feat/ref-b'), '应创建本地跟踪分支');
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', 'checkout 后工作区应干净');
+
+  errors.length = 0;
+  await commandHandlers.get('codemark.setCheckoutMode')(false);
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'feat/ref-b', '默认应保留当前分支');
+
+  await commandHandlers.get('codemark.setCheckoutMode')(true);
+  const masterBookmark = readBookmarks().find((b) => b.id === 'bm-master');
+  await commandHandlers.get('codemark.reveal')(masterBookmark.id);
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'master', '应检出 master');
+
+  const originalWarn = mock.window.showWarningMessage;
+  mock.window.showWarningMessage = async (msg) =>
+    String(msg).includes('恢复到勾选前') ? '恢复原分支' : undefined;
+  await commandHandlers.get('codemark.setCheckoutMode')(false);
+  mock.window.showWarningMessage = originalWarn;
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'feat/ref-b', '应恢复勾选前的分支');
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '', '恢复后工作区应干净');
+  errors.length = 0;
 
   if (errors.length > 0) {
     console.error('命令报错：', errors);

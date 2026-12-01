@@ -84,6 +84,14 @@
 - 失败时返回 `Resolution.error`（ref 不存在 / ref 下没有文件 / 锚点未命中），不静默回退当前分支。
 - 只读视图用自建 `codemark-ref:` 内容提供器渲染，在这个视图里按 `Ctrl+Alt+K` 会自动把 ref 写进 `anchor.ref`。
 
+### 检出模式
+
+- 会话级内存状态，不写 config/settings；重启窗口回到只读。
+- 开启后点开分支书签：当前分支已匹配 → 直接真实文件；否则先检查未保存文档和 `git status`，再 `git checkout`（远程独有分支用 `-b --track`），失败不回退。
+- 首次切换某个仓库前记录原分支；关闭模式时用模态框询问「恢复原分支 / 保留当前分支」，恢复同样走安全检查。
+- Commit ref 永远只读，避免 detached HEAD。
+- `bookmarksForDocument` 改为异步：普通文件会额外匹配“当前分支”的 ref 书签，检出后 CodeLens/装饰不会消失。
+
 ## 5. 结构与链路
 
 - 手工：面板里编辑 `parentId`、`order`；删除父节点会连带子树（进回收站）。

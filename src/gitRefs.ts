@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { GitRef } from './types';
 
 const CACHE_TTL_MS = 10_000;
+const HEAD_TTL_MS = 2_000;
 const MAX_BUFFER = 32 * 1024 * 1024;
 
 interface GitResult {
@@ -42,6 +43,10 @@ export function describeRef(ref: GitRef): string {
 
 export type GitReadResult = { ok: true; text: string } | { ok: false; error: string };
 
+export type CheckoutResult =
+  | { ok: true; previous?: string; branch: string }
+  | { ok: false; error: string };
+
 export interface FetchResult {
   branch: string;
   repo: string;
@@ -58,6 +63,7 @@ export interface FetchResult {
  */
 export class GitRefReader implements vscode.Disposable {
   private readonly cache = new Map<string, { at: number; text: string }>();
+  private readonly headCache = new Map<string, { at: number; value?: string }>();
   private readonly branchCache = new Map<
     string,
     { at: number; value?: { spec: string; remote?: string; branch: string } }
@@ -69,11 +75,13 @@ export class GitRefReader implements vscode.Disposable {
   invalidate(): void {
     this.cache.clear();
     this.branchCache.clear();
+    this.headCache.clear();
   }
 
   dispose(): void {
     this.cache.clear();
     this.branchCache.clear();
+    this.headCache.clear();
     this.repoCache.clear();
   }
 
@@ -106,9 +114,7 @@ export class GitRefReader implements vscode.Disposable {
         dir = parent;
       }
     }
-    for (const d of visited) {
-      this.repoCache.set(d, null);
-    }
+    // 不缓存“不是仓库”的结果：git init 可能发生在扩展启动之后
     return undefined;
   }
 
@@ -197,6 +203,77 @@ export class GitRefReader implements vscode.Disposable {
       }
     }
     return undefined;
+  }
+
+  async currentBranchOfRepo(repo: string): Promise<string | undefined> {
+    const cached = this.headCache.get(repo);
+    if (cached && Date.now() - cached.at < HEAD_TTL_MS) {
+      return cached.value;
+    }
+    const result = await runGit(repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const raw = result.code === 0 ? result.stdout.trim() : '';
+    const value = raw && raw !== 'HEAD' ? raw : undefined;
+    this.headCache.set(repo, { at: Date.now(), value });
+    return value;
+  }
+
+  async currentBranch(relFile: string): Promise<string | undefined> {
+    const repo = await this.repoRootFor(relFile);
+    return repo ? this.currentBranchOfRepo(repo) : undefined;
+  }
+
+  /**
+   * 显式 checkout：只在不脏、目标分支可安全切过去时执行。
+   * 远程独有分支会创建本地跟踪分支；Commit 不走这里。
+   */
+  async checkoutRepo(repo: string, name: string): Promise<CheckoutResult> {
+    const remotes = await this.remotes(repo);
+    const target = this.branchTarget(name, remotes);
+    const localName = target.branch;
+    if (!localName) {
+      return { ok: false, error: '分支名称为空' };
+    }
+    const previous = await this.currentBranchOfRepo(repo);
+    if (previous === localName) {
+      return { ok: true, previous, branch: localName };
+    }
+
+    const status = await runGit(repo, ['status', '--porcelain', '--untracked-files=no']);
+    if (status.code !== 0) {
+      return { ok: false, error: firstLine(status.stderr) || '无法读取工作区状态' };
+    }
+    if (status.stdout.trim()) {
+      return { ok: false, error: '工作区有未提交改动，已拒绝 checkout，请先提交或 stash' };
+    }
+
+    let args: string[];
+    if (await this.verifyRef(repo, `refs/heads/${localName}`)) {
+      args = ['checkout', localName];
+    } else {
+      const remote = target.remote ?? (remotes.includes('origin') ? 'origin' : remotes[0]);
+      if (!remote) {
+        return { ok: false, error: '仓库没有配置远程，找不到本地分支' };
+      }
+      if (!(await this.verifyRef(repo, `refs/remotes/${remote}/${localName}`))) {
+        return { ok: false, error: `本地和远程都没有分支：${localName}（先 fetch）` };
+      }
+      args = ['checkout', '-b', localName, '--track', `${remote}/${localName}`];
+    }
+
+    const result = await runGit(repo, args);
+    if (result.code !== 0) {
+      return { ok: false, error: firstLine(result.stderr) || 'checkout 失败' };
+    }
+    this.invalidate();
+    return { ok: true, previous, branch: localName };
+  }
+
+  async checkout(relFile: string, name: string): Promise<CheckoutResult> {
+    const repo = await this.repoRootFor(relFile);
+    if (!repo) {
+      return { ok: false, error: `不在 git 仓库内：${relFile}` };
+    }
+    return this.checkoutRepo(repo, name);
   }
 
   /**
