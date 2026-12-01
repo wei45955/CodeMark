@@ -447,6 +447,27 @@ async function run() {
     '旧文件应在 history 留底',
   );
 
+  console.log('legacy history snapshot migration');
+  const indexPath = path.join(storage, 'history', 'index.json');
+  const sample = readBookmarks()[0];
+  const oldSnapName = 'state-old.jsonl';
+  fs.writeFileSync(path.join(storage, 'history', oldSnapName), `${JSON.stringify(sample)}\n`);
+  fs.writeFileSync(
+    indexPath,
+    JSON.stringify({
+      entries: [{ snap: oldSnapName, ts: new Date().toISOString(), action: '旧版快照' }],
+      cursor: 0,
+    }),
+  );
+  await commandHandlers.get('codemark.validate')();
+  const migratedIndex = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  assert.ok(
+    migratedIndex.entries.every((e) => e.snap.endsWith('.json')),
+    '历史索引应指向新格式快照',
+  );
+  assert.ok(fs.existsSync(path.join(storage, 'history', 'state-old.json')), '应生成新格式快照');
+  assert.ok(fs.existsSync(path.join(storage, 'history', oldSnapName)), '旧快照应保留备查');
+
   if (errors.length > 0) {
     console.error('命令报错：', errors);
     process.exitCode = 1;

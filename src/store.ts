@@ -208,6 +208,43 @@ export class Store implements vscode.Disposable {
     return files;
   }
 
+  /** 旧版单文件快照 -> 新版整组文件快照，迁移后撤销链还能用。 */
+  private async migrateHistorySnapshots(index: HistoryIndex): Promise<HistoryIndex> {
+    if (!index.entries.some((e) => e.snap.endsWith('.jsonl'))) {
+      return index;
+    }
+    const entries: HistoryEntry[] = [];
+    for (const entry of index.entries) {
+      if (!entry.snap.endsWith('.jsonl')) {
+        entries.push(entry);
+        continue;
+      }
+      const oldUri = vscode.Uri.joinPath(this.historyDir, entry.snap);
+      if (!(await exists(oldUri))) {
+        // 快照丢了就别转成空状态，保留原条目让撤销自己拒绝
+        entries.push(entry);
+        continue;
+      }
+      const content = await readText(oldUri);
+      const parsed = parseBookmarks(content, entry.snap);
+      const grouped = new Map<string, Bookmark[]>();
+      for (const bookmark of parsed.bookmarks) {
+        const file = groupFileName(bookmark.group);
+        const list = grouped.get(file) ?? [];
+        list.push(bookmark);
+        grouped.set(file, list);
+      }
+      const files = new Map<string, string>();
+      for (const [file, list] of grouped) {
+        files.set(file, serializeBookmarks(list));
+      }
+      const snap = entry.snap.replace(/\.jsonl$/i, '.json');
+      await writeText(vscode.Uri.joinPath(this.historyDir, snap), serializeSnapshot(files));
+      entries.push({ ...entry, snap });
+    }
+    return { ...index, entries };
+  }
+
   async reload(): Promise<void> {
     await this.migrateLegacy();
     const [configText, historyText] = await Promise.all([
@@ -234,7 +271,14 @@ export class Store implements vscode.Disposable {
     this.groupContents = files;
     this.bookmarks = bookmarks;
     this.parseErrors = errors;
-    this.history = parseIndex(historyText);
+
+    const parsedHistory = parseIndex(historyText);
+    const history = await this.migrateHistorySnapshots(parsedHistory);
+    if (history !== parsedHistory) {
+      await writeText(vscode.Uri.joinPath(this.historyDir, 'index.json'), serializeIndex(history));
+    }
+    this.history = history;
+
     this.emitter.fire();
     if (this.bookmarks.length > 0 && !(await exists(this.outlineUri))) {
       await this.writeOutlines();
